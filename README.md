@@ -58,7 +58,7 @@
 | 项目 | 状态 |
 | --- | --- |
 | 本地 `./gradlew assembleDebug` 编译 | ✅ 通过 |
-| GitHub Actions 构建 APK | ✅ 已配置（见 `.github/workflows/build.yml`） |
+| GitHub Actions 构建 APK | ✅ 已通过（Actions 产物 `starveil-android-debug`，见 `.github/workflows/build.yml`） |
 | 真机录制 / 导出回归 | ⏳ 待真机验证（开发机无 Android 设备与模拟器，仅做编译验证） |
 
 > 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.1.0 的代码已按官方 API 写好并通过编译，首次真机使用若遇到问题欢迎提 Issue 一起完善。
