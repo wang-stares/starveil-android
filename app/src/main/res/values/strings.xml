@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">星幕 StarVeil</string>
+    <string name="accessibility_desc">星幕的触控观察服务：仅在录制开启「点击自动运镜」时用于记录触控点击的位置与时间，帮助星幕生成自动运镜。所有数据只保存在本机，不会上传，也不会读取屏幕上的文字或输入内容。</string>
+</resources>

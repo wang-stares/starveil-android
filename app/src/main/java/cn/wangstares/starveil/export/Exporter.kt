@@ -1,0 +1,475 @@
+package cn.wangstares.starveil.export
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.canvasSize
+import cn.wangstares.starveil.core.timelineDuration
+import cn.wangstares.starveil.model.ExportOptions
+import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.render.FrameRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+class ExportCancelled : Exception("已取消导出")
+
+/**
+ * Android 端导出管线：
+ *   MediaMetadataRetriever 取帧 → FrameRenderer 合成 → MediaCodec(H.264) 编码 → MediaMuxer 封装
+ *   音轨从原素材按时间线片段重映射时间戳直接复制（AAC 不重编码）。
+ */
+object Exporter {
+
+    data class Progress(val percent: Int, val stage: String)
+
+    data class ExportResult(val uri: Uri, val displayName: String, val savedToGallery: Boolean)
+
+    suspend fun export(
+        context: Context,
+        store: ProjectStore,
+        project: Project,
+        options: ExportOptions,
+        onProgress: (Progress) -> Unit,
+        isCancelled: () -> Boolean,
+    ): ExportResult = withContext(Dispatchers.Default) {
+        val source = store.videoFile(project)
+        require(source.isFile) { "找不到工程素材文件，可能已被移动或删除" }
+        val stamp = System.currentTimeMillis()
+        val safeName = project.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "星幕成片" }
+        if (options.format == "m4a") {
+            exportAudioOnly(context, project, source, safeName, stamp, onProgress, isCancelled)
+        } else {
+            exportVideo(context, project, source, options, safeName, stamp, onProgress, isCancelled)
+        }
+    }
+
+    /* ------------------------------ 仅音频 ------------------------------ */
+
+    private fun exportAudioOnly(
+        context: Context,
+        project: Project,
+        source: File,
+        name: String,
+        stamp: Long,
+        onProgress: (Progress) -> Unit,
+        isCancelled: () -> Boolean,
+    ): ExportResult {
+        if (!project.asset.hasAudio) throw IllegalStateException("源视频没有音轨，无法只导出音频")
+        if (timelineDuration(project) <= 0.05) throw IllegalStateException("时间线为空，无法导出音频")
+        onProgress(Progress(5, "准备音轨"))
+        val temp = File(context.cacheDir, "starveil_audio_$stamp.m4a")
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(source.absolutePath)
+            val aIdx = findTrack(extractor, "audio/") ?: throw IllegalStateException("源视频没有可用的音轨")
+            extractor.selectTrack(aIdx)
+            val format = extractor.getTrackFormat(aIdx)
+            muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val track = muxer.addTrack(format)
+            muxer.start()
+            onProgress(Progress(30, "复制音轨"))
+            writeAudio(extractor, track, muxer, project, isCancelled)
+            muxer.stop()
+            muxer.release(); muxer = null
+            onProgress(Progress(90, "保存到本地"))
+            val displayName = "${name}_${stamp}.m4a"
+            val uri = publish(context, temp, displayName, "audio/mp4", true)
+            onProgress(Progress(100, "完成"))
+            return ExportResult(uri, displayName, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        } catch (e: Exception) {
+            runCatching { muxer?.release() }
+            temp.delete()
+            throw e
+        } finally {
+            extractor.release()
+        }
+    }
+
+    /* ------------------------------ 视频 ------------------------------ */
+
+    private fun exportVideo(
+        context: Context,
+        project: Project,
+        source: File,
+        options: ExportOptions,
+        name: String,
+        stamp: Long,
+        onProgress: (Progress) -> Unit,
+        isCancelled: () -> Boolean,
+    ): ExportResult {
+        val total = timelineDuration(project)
+        if (total <= 0.05) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
+        val outFps = options.fps.coerceIn(15, 60)
+        val (W, H) = canvasSize(project.scene.ratio, options.height)
+        val scene = project.scene
+        onProgress(Progress(1, "准备画布与背景"))
+        val renderer = FrameRenderer(project, W, H)
+        val outBitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(outBitmap)
+        val pixels = IntArray(W * H)
+
+        val totalFrames: Long = project.segments.sumOf { seg ->
+            max(0L, ((seg.end - seg.start).coerceAtLeast(0.0) * outFps).roundToLong())
+        }
+        if (totalFrames <= 0) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
+
+        val temp = File(context.cacheDir, "starveil_export_$stamp.mp4")
+        val bitrate = bitrateFor(W, H, outFps, options.quality)
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, outFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+        codec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        codec.start()
+
+        var muxer: MediaMuxer? = null
+        var videoTrack = -1
+        var audioTrack = -1
+        var muxerStarted = false
+        var extractor: MediaExtractor? = null
+        var retriever: MediaMetadataRetriever? = null
+        val bufferInfo = MediaCodec.BufferInfo()
+        var lastFrame: Bitmap? = null
+        var yuv: ByteArray? = null
+
+        fun drain(endOfStream: Boolean) {
+            while (true) {
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 50_000 else 0)
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (endOfStream) throw IllegalStateException("编码器输出超时")
+                    return
+                }
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val m = muxer!!
+                    videoTrack = m.addTrack(codec.outputFormat)
+                    if (!muxerStarted) {
+                        m.start()
+                        muxerStarted = true
+                    }
+                    continue
+                }
+                if (outIdx >= 0) {
+                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) bufferInfo.size = 0
+                    if (bufferInfo.size > 0 && muxerStarted) {
+                        val buf = codec.getOutputBuffer(outIdx)!!
+                        buf.position(bufferInfo.offset)
+                        buf.limit(bufferInfo.offset + bufferInfo.size)
+                        muxer!!.writeSampleData(videoTrack, buf, bufferInfo)
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                }
+            }
+        }
+
+        try {
+            muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            // 音轨先登记（格式固定），最后再写入采样
+            val hasAudio = project.asset.hasAudio
+            if (hasAudio) {
+                val ex = MediaExtractor()
+                ex.setDataSource(source.absolutePath)
+                val aIdx = findTrack(ex, "audio/")
+                if (aIdx != null) {
+                    ex.selectTrack(aIdx)
+                    audioTrack = muxer.addTrack(ex.getTrackFormat(aIdx))
+                    extractor = ex
+                } else {
+                    ex.release()
+                }
+            }
+
+            retriever = MediaMetadataRetriever().apply { setDataSource(source.absolutePath) }
+
+            var frameIndex = 0L
+            var lastPercent = -1
+            for (seg in project.segments) {
+                val segFrames = max(0L, ((seg.end - seg.start).coerceAtLeast(0.0) * outFps).roundToLong())
+                if (segFrames == 0L) continue
+                for (j in 0 until segFrames) {
+                    if (isCancelled()) throw ExportCancelled()
+                    val localT = j.toDouble() / outFps
+                    val srcT = (seg.start + localT).coerceAtMost(seg.end)
+                    val timelineT = seg.start + localT
+                    val timeUs = (srcT * 1_000_000.0).toLong()
+                    var frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    if (frame == null) frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    if (frame != null) {
+                        lastFrame?.recycle()
+                        lastFrame = frame
+                    }
+                    val src = lastFrame
+                    canvas.save()
+                    renderer.render(canvas, srcT, timelineT, src)
+                    canvas.restore()
+                    outBitmap.getPixels(pixels, 0, W, 0, 0, W, H)
+
+                    // 送入编码器
+                    var queued = false
+                    while (!queued) {
+                        if (isCancelled()) throw ExportCancelled()
+                        val inIdx = codec.dequeueInputBuffer(20_000)
+                        if (inIdx >= 0) {
+                            val image = codec.getInputImage(inIdx)
+                                ?: throw IllegalStateException("当前设备的编码器不支持逐帧写入（getInputImage 为空）")
+                            yuv = fillYuv(image, pixels, W, H, yuv)
+                            val ptsUs = frameIndex * 1_000_000L / outFps
+                            codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                            queued = true
+                        } else {
+                            drain(false)
+                        }
+                    }
+                    drain(false)
+                    frameIndex++
+                    val percent = 2 + ((frameIndex.toDouble() / totalFrames) * 93.0).toInt()
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        onProgress(Progress(percent.coerceIn(0, 96), "合成画面 $frameIndex / $totalFrames"))
+                    }
+                }
+            }
+
+            // 结束编码流
+            var eosQueued = false
+            while (!eosQueued) {
+                val inIdx = codec.dequeueInputBuffer(20_000)
+                if (inIdx >= 0) {
+                    codec.queueInputBuffer(inIdx, 0, 0, totalFrames * 1_000_000L / outFps, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    eosQueued = true
+                } else {
+                    drain(false)
+                }
+            }
+            drain(true)
+            if (!muxerStarted) throw IllegalStateException("编码器没有输出可用画面")
+            onProgress(Progress(96, "写入音轨"))
+
+            // 写入音轨采样
+            extractor?.let { ex ->
+                if (audioTrack >= 0) {
+                    ex.unselectTrack(findTrack(ex, "audio/") ?: 0)
+                    writeAudio(ex, audioTrack, muxer!!, project, isCancelled)
+                }
+            }
+
+            muxer.stop()
+            muxer.release(); muxer = null
+            onProgress(Progress(98, "保存到相册"))
+            val displayName = "${name}_${stamp}.mp4"
+            val uri = publish(context, temp, displayName, "video/mp4", false)
+            onProgress(Progress(100, "完成"))
+            return ExportResult(uri, displayName, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        } catch (e: Exception) {
+            runCatching { muxer?.release() }
+            temp.delete()
+            throw e
+        } finally {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching { extractor?.release() }
+            runCatching { retriever?.release() }
+            lastFrame?.recycle()
+            outBitmap.recycle()
+        }
+    }
+
+    /* ------------------------------ 音轨复制 ------------------------------ */
+
+    private fun writeAudio(
+        extractor: MediaExtractor,
+        audioTrack: Int,
+        muxer: MediaMuxer,
+        project: Project,
+        isCancelled: () -> Boolean,
+    ) {
+        val buffer = ByteBuffer.allocateDirect(max(512 * 1024, 1))
+        val info = MediaCodec.BufferInfo()
+        var outAccumUs = 0L
+        val segs = project.segments.filter { it.end - it.start > 0.02 }
+        if (segs.isEmpty()) return
+        for (seg in segs) {
+            if (isCancelled()) throw ExportCancelled()
+            val startUs = (seg.start * 1_000_000.0).toLong()
+            val endUs = (seg.end * 1_000_000.0).toLong()
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var wroteAny = false
+            while (true) {
+                if (isCancelled()) throw ExportCancelled()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val pts = extractor.sampleTime
+                if (pts >= endUs) break
+                if (pts >= startUs) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = outAccumUs + (pts - startUs)
+                    info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    muxer.writeSampleData(audioTrack, buffer, info)
+                    wroteAny = true
+                }
+                extractor.advance()
+            }
+            if (!wroteAny) {
+                // 片段太短或起点在文件末尾：保持时间线推进
+            }
+            outAccumUs += max(0L, endUs - startUs)
+        }
+    }
+
+    /* ------------------------------ 工具 ------------------------------ */
+
+    private fun findTrack(extractor: MediaExtractor, prefix: String): Int? {
+        for (i in 0 until extractor.trackCount) {
+            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith(prefix)) return i
+        }
+        return null
+    }
+
+    private fun bitrateFor(w: Int, h: Int, fps: Int, quality: Int): Int {
+        // quality 沿用桌面端 CRF 语义：数值越小越精细
+        val factor = when {
+            quality <= 16 -> 2.2
+            quality <= 18 -> 1.7
+            quality <= 20 -> 1.35
+            quality <= 23 -> 1.0
+            else -> 0.7
+        }
+        val base = w.toLong() * h.toLong() * fps * 0.16
+        return (base * factor).toLong().coerceIn(1_500_000L, 80_000_000L).toInt()
+    }
+
+    /** RGBA → YUV420 (BT.601 limited) 并写入编码器的输入 Image。 */
+    private fun fillYuv(image: Image, pixels: IntArray, w: Int, h: Int, scratch: ByteArray?): ByteArray {
+        val ySize = w * h
+        val uvW = (w + 1) / 2
+        val uvH = (h + 1) / 2
+        val uvSize = uvW * uvH
+        val buf = if (scratch != null && scratch.size >= ySize + uvSize * 2) scratch else ByteArray(ySize + uvSize * 2)
+        var yIdx = 0
+        var uIdx = ySize
+        var vIdx = ySize + uvSize
+        for (row in 0 until uvH) {
+            val y0 = row * 2
+            val y1 = minOf(y0 + 1, h - 1)
+            for (col in 0 until uvW) {
+                val x0 = col * 2
+                val x1 = minOf(x0 + 1, w - 1)
+                val p00 = pixels[y0 * w + x0]
+                val p01 = pixels[y0 * w + x1]
+                val p10 = pixels[y1 * w + x0]
+                val p11 = pixels[y1 * w + x1]
+                buf[yIdx++] = luma(p00)
+                if (x1 != x0) buf[yIdx++] = luma(p01)
+                if (y1 != y0) {
+                    buf[yIdx++] = luma(p10)
+                    if (x1 != x0) buf[yIdx++] = luma(p11)
+                }
+                val r = (((p00 shr 16) and 0xFF) + ((p01 shr 16) and 0xFF) + ((p10 shr 16) and 0xFF) + ((p11 shr 16) and 0xFF)) / 4
+                val g = (((p00 shr 8) and 0xFF) + ((p01 shr 8) and 0xFF) + ((p10 shr 8) and 0xFF) + ((p11 shr 8) and 0xFF)) / 4
+                val b = ((p00 and 0xFF) + (p01 and 0xFF) + (p10 and 0xFF) + (p11 and 0xFF)) / 4
+                buf[uIdx++] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                buf[vIdx++] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+            }
+        }
+        val planes = image.planes
+        val yPlane = planes[0]
+        val yBuf = yPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixStride = yPlane.pixelStride
+        val yW = minOf(w, image.width)
+        val yH = minOf(h, image.height)
+        for (row in 0 until yH) {
+            var off = row * yRowStride
+            val base = row * w
+            for (col in 0 until yW) {
+                yBuf.put(off, buf[base + col])
+                off += yPixStride
+            }
+        }
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val cw = minOf(uvW, (image.width + 1) / 2)
+        val ch = minOf(uvH, (image.height + 1) / 2)
+        for (row in 0 until ch) {
+            var uOff = row * uPlane.rowStride
+            var vOff = row * vPlane.rowStride
+            val uBase = ySize + row * uvW
+            val vBase = ySize + uvSize + row * uvW
+            for (col in 0 until cw) {
+                uBuf.put(uOff, buf[uBase + col])
+                vBuf.put(vOff, buf[vBase + col])
+                uOff += uPlane.pixelStride
+                vOff += vPlane.pixelStride
+            }
+        }
+        return buf
+    }
+
+    private fun luma(p: Int): Byte {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+        return y.coerceIn(0, 255).toByte()
+    }
+
+    /** 把临时文件发布到系统相册（Android 10+ 用 MediaStore；更低版本存到应用专属目录）。 */
+    private fun publish(context: Context, temp: File, displayName: String, mime: String, isAudio: Boolean): Uri {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val collection = if (isAudio) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val relPath = if (isAudio) "${Environment.DIRECTORY_MUSIC}/StarVeil" else "${Environment.DIRECTORY_MOVIES}/StarVeil"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: throw IllegalStateException("无法创建媒体库条目")
+            try {
+                resolver.openOutputStream(uri)?.use { out -> temp.inputStream().use { it.copyTo(out, 1 shl 20) } }
+                    ?: throw IllegalStateException("无法写入媒体库")
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            } finally {
+                temp.delete()
+            }
+            return uri
+        }
+        val dir = File(context.getExternalFilesDir(if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES), "StarVeil").apply { mkdirs() }
+        val dst = File(dir, displayName)
+        temp.copyTo(dst, overwrite = true)
+        temp.delete()
+        return Uri.fromFile(dst)
+    }
+}

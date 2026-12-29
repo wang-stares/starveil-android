@@ -1,0 +1,145 @@
+package cn.wangstares.starveil.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import cn.wangstares.starveil.core.timelineToSource
+import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.render.FrameRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+
+/**
+ * 预览合成引擎：与导出共用 [FrameRenderer] 的几何规则，按需从源视频抽帧并合成到小尺寸位图。
+ * 实时预览采用「抽帧 + 节流」策略（约 12–15 fps），导出时才逐帧精确合成。
+ */
+class PreviewEngine(private val videoPath: String) : AutoCloseable {
+    private val retriever = MediaMetadataRetriever().apply { setDataSource(videoPath) }
+    private var renderer: FrameRenderer? = null
+    private var cachedProject: Project? = null
+    private var cachedW = 0
+    private var cachedH = 0
+    private var out: Bitmap? = null
+    private var lastVideoFrame: Bitmap? = null
+    private var closed = false
+
+    @Synchronized
+    fun render(project: Project, timelineT: Double, width: Int, height: Int): Bitmap? {
+        if (closed) return null
+        if (renderer == null || cachedProject != project || cachedW != width || cachedH != height) {
+            renderer = FrameRenderer(project, width, height)
+            cachedProject = project
+            cachedW = width
+            cachedH = height
+            out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            lastVideoFrame = null
+        }
+        val bmp = out ?: return null
+        val canvas = Canvas(bmp)
+        val hit = timelineToSource(project.segments, timelineT)
+        if (hit == null) {
+            renderer!!.render(canvas, -100.0, timelineT, null)
+        } else {
+            val frame = frameAt(hit.sourceT)
+            renderer!!.render(canvas, hit.sourceT, timelineT, frame)
+        }
+        return bmp
+    }
+
+    private fun frameAt(srcT: Double): Bitmap? {
+        val us = (srcT.coerceAtLeast(0.0) * 1_000_000).toLong()
+        val frame = runCatching { retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
+            ?: runCatching { retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
+        if (frame != null) lastVideoFrame = frame
+        return frame ?: lastVideoFrame
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { retriever.release() }
+        runCatching { out?.recycle() }
+        out = null
+        lastVideoFrame = null
+    }
+}
+
+/**
+ * 合成预览画面：调用方负责把 Box 尺寸约束为目标画幅比例（16:9 / 9:16 / 1:1 …）。
+ */
+@Composable
+fun PreviewFrame(project: Project, t: Double, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val videoPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val engine = remember(project.id) { PreviewEngine(videoPath) }
+    DisposableEffect(engine) { onDispose { engine.close() } }
+
+    val tNow by rememberUpdatedState(t)
+    val projectNow by rememberUpdatedState(project)
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var bitmap by remember(project.id) { mutableStateOf<ImageBitmap?>(null) }
+    var tick by remember(project.id) { mutableStateOf(0) }
+
+    LaunchedEffect(engine, boxSize) {
+        if (boxSize.width <= 0 || boxSize.height <= 0) return@LaunchedEffect
+        val maxW = 520
+        val outW = if (boxSize.width > maxW) maxW else boxSize.width.coerceAtLeast(160)
+        val outH = (outW.toLong() * boxSize.height / boxSize.width).toInt().coerceIn(90, 1200)
+        var lastT = Double.NaN
+        var lastP: Project? = null
+        while (isActive) {
+            val curT = tNow
+            val curP = projectNow
+            if (curT != lastT || curP != lastP) {
+                val bmp = withContext(Dispatchers.Default) { engine.render(curP, curT, outW, outH) }
+                if (bmp != null) {
+                    bitmap = bmp.asImageBitmap()
+                    tick++
+                    lastT = curT
+                    lastP = curP
+                }
+            }
+            delay(72)
+        }
+    }
+
+    // tick 仅用于触发重组读取最新像素
+    @Suppress("UNUSED_VARIABLE") val renderTick = tick
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color.Black).onSizeChanged { boxSize = it }) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "星幕预览画面",
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}

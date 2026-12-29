@@ -1,0 +1,122 @@
+package cn.wangstares.starveil.core
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import cn.wangstares.starveil.model.Asset
+import cn.wangstares.starveil.model.Ids
+import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.model.Scene
+import cn.wangstares.starveil.model.Segment
+import cn.wangstares.starveil.model.StarJson
+import cn.wangstares.starveil.model.ZoomStyle
+import java.io.File
+import kotlin.math.roundToInt
+
+/** 本地工程仓库：每个工程一个目录，包含 project.json 与素材文件。 */
+class ProjectStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val root: File = File(appContext.filesDir, "projects").apply { mkdirs() }
+
+    fun dirOf(id: String): File = File(root, id)
+
+    fun videoFile(project: Project): File = File(dirOf(project.id), project.asset.file)
+
+    fun list(): List<Project> {
+        val out = ArrayList<Project>()
+        root.listFiles()?.forEach { dir ->
+            val f = File(dir, "project.json")
+            if (f.isFile) {
+                runCatching { StarJson.decodeFromString(Project.serializer(), f.readText()) }
+                    .getOrNull()?.let { out.add(it) }
+            }
+        }
+        return out.sortedByDescending { it.updatedAt }
+    }
+
+    fun load(id: String): Project? {
+        val f = File(dirOf(id), "project.json")
+        if (!f.isFile) return null
+        return runCatching { StarJson.decodeFromString(Project.serializer(), f.readText()) }.getOrNull()
+    }
+
+    fun save(project: Project): Project {
+        val dir = dirOf(project.id).apply { mkdirs() }
+        val stamped = project.copy(updatedAt = Ids.nowIso())
+        File(dir, "project.json").writeText(StarJson.encodeToString(Project.serializer(), stamped))
+        return stamped
+    }
+
+    fun delete(id: String) {
+        val dir = dirOf(id)
+        if (dir.canonicalPath.startsWith(root.canonicalPath)) dir.deleteRecursively()
+    }
+
+    /** 把用户通过系统文件选择器选中的视频复制进工程目录，并生成工程。 */
+    fun importFromUri(uri: Uri): Project {
+        val resolver = appContext.contentResolver
+        var displayName = "导入的视频.mp4"
+        var size = -1L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) c.getString(nameIdx)?.let { displayName = it }
+                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+            }
+        }
+        val ext = displayName.substringAfterLast('.', "mp4").lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "mp4" }
+        val id = Ids.new("prj")
+        val dir = dirOf(id).apply { mkdirs() }
+        val fileName = "source.$ext"
+        val dst = File(dir, fileName)
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                dst.outputStream().use { output -> input.copyTo(output, 1 shl 20) }
+            } ?: throw IllegalStateException("无法读取所选文件")
+            val meta = probe(dst)
+            val duration = (meta.second.duration * 1000).roundToInt() / 1000.0
+            if (meta.second.width <= 0 || meta.second.height <= 0 || duration <= 0.01) {
+                throw IllegalStateException("无法识别该文件的视频画面，请换一个 MP4 / WebM 文件再试")
+            }
+            val now = Ids.nowIso()
+            val project = Project(
+                id = id,
+                name = displayName.substringBeforeLast('.').trim().ifEmpty { "导入的视频" },
+                createdAt = now,
+                updatedAt = now,
+                asset = meta.second.copy(file = fileName, duration = duration),
+                segments = listOf(Segment(Ids.new("seg"), 0.0, duration)),
+                scene = Scene(),
+                zoom = ZoomStyle(),
+            )
+            save(project)
+            return project
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
+    }
+
+    /** 读取视频元数据：宽高（考虑旋转）、时长（秒）、是否含音轨。 */
+    fun probe(file: File): Pair<Long, Asset> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            var w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            var h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) {
+                val tmp = w; w = h; h = tmp
+            }
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            val fpsRaw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
+            val fps = if (fpsRaw != null && fpsRaw in 5.0..120.0) fpsRaw else 30.0
+            return Pair(0L, Asset("", w, h, durationMs / 1000.0, fps, hasAudio))
+        } finally {
+            retriever.release()
+        }
+    }
+}
