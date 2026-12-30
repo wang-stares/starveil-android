@@ -1,5 +1,7 @@
 package cn.wangstares.starveil.record
 
+import cn.wangstares.starveil.core.clampFps
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -133,7 +135,7 @@ class ScreenRecordService : Service() {
         }
         val cfg = RecordConfig(
             name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty().ifEmpty { "星幕录制" },
-            fps = intent.getIntExtra(EXTRA_FPS, 30).coerceIn(15, 60),
+            fps = clampFps(intent.getIntExtra(EXTRA_FPS, 30)),
             mic = intent.getBooleanExtra(EXTRA_MIC, true),
             clicks = intent.getBooleanExtra(EXTRA_CLICKS, true),
         )

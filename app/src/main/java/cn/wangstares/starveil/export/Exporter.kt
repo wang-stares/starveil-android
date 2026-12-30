@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.clampFps
 import cn.wangstares.starveil.core.canvasSize
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.model.ExportOptions
@@ -118,7 +119,7 @@ object Exporter {
     ): ExportResult {
         val total = timelineDuration(project)
         if (total <= 0.05) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
-        val outFps = options.fps.coerceIn(15, 60)
+        val outFps = clampFps(options.fps)
         val (W, H) = canvasSize(project.scene.ratio, options.height)
         val scene = project.scene
         onProgress(Progress(1, "准备画布与背景"))

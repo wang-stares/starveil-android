@@ -73,7 +73,7 @@ import cn.wangstares.starveil.ui.components.GradientButton
 import cn.wangstares.starveil.ui.components.IconCircleButton
 import cn.wangstares.starveil.ui.components.Pill
 import cn.wangstares.starveil.ui.components.SectionLabel
-import cn.wangstares.starveil.ui.components.Segmented
+import cn.wangstares.starveil.ui.components.FpsPicker
 import cn.wangstares.starveil.ui.components.StarSwitch
 import cn.wangstares.starveil.ui.components.StarVeilBackground
 import cn.wangstares.starveil.ui.components.SwitchRow
@@ -198,9 +198,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("帧率", color = StarColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Segmented(listOf("30" to "30 fps · 推荐", "60" to "60 fps · 高刷屏"), fps.toString(), { fps = it.toInt() }, Modifier.fillMaxWidth())
+                FpsPicker(fps = fps, onChange = { fps = it }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 SwitchRow(
                     title = "麦克风讲解",

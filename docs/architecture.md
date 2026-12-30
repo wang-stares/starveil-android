@@ -128,7 +128,7 @@
 
 ## 校验与测试
 
-- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，50 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
+- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，54 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`FpsTest`（15–60 夹取、连续整数、素材默认帧率、预设合法）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
 - **Android Lint**：`./gradlew lintDebug` 0 error（`windowLightNavigationBar` 标明 `tools:targetApi="27"`；`rememberVideoCover` 不再用 `produceState`）。
 - **构建校验**：`./gradlew assembleDebug` + `aapt dump badging` 核对 `versionCode/versionName`。
 

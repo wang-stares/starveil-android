@@ -44,6 +44,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import cn.wangstares.starveil.StarVeilApplication
 import cn.wangstares.starveil.core.canvasSize
+import cn.wangstares.starveil.core.fpsFromAsset
 import cn.wangstares.starveil.export.ExportCancelled
 import cn.wangstares.starveil.export.Exporter
 import cn.wangstares.starveil.model.ExportOptions
@@ -54,6 +55,7 @@ import cn.wangstares.starveil.ui.components.GlyphKind
 import cn.wangstares.starveil.ui.components.GradientButton
 import cn.wangstares.starveil.ui.components.IconCircleButton
 import cn.wangstares.starveil.ui.components.SectionLabel
+import cn.wangstares.starveil.ui.components.FpsPicker
 import cn.wangstares.starveil.ui.components.Segmented
 import cn.wangstares.starveil.ui.theme.StarColors
 import kotlinx.coroutines.launch
@@ -68,7 +70,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
 
     var format by remember { mutableStateOf("mp4") }
     var height by remember { mutableStateOf(1080) }
-    var fps by remember { mutableStateOf(30) }
+    var fps by remember { mutableStateOf(fpsFromAsset(project.asset.fps)) }
     var quality by remember { mutableStateOf(20) }
     var exporting by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(Exporter.Progress(0, "")) }
@@ -228,9 +230,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             Segmented(listOf("720" to "720P", "1080" to "1080P", "2160" to "2160P"), height.toString(), { height = it.toInt() }, Modifier.fillMaxWidth())
                             Spacer(Modifier.height(16.dp))
-                            SectionLabel("帧率")
-                            Spacer(Modifier.height(8.dp))
-                            Segmented(listOf("30" to "30 fps", "60" to "60 fps"), fps.toString(), { fps = it.toInt() }, Modifier.fillMaxWidth())
+                            FpsPicker(fps = fps, onChange = { fps = it }, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(16.dp))
                             SectionLabel("画质")
                             Spacer(Modifier.height(8.dp))

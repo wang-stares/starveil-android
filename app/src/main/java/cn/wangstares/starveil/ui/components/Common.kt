@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +45,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.FPS_MAX
+import cn.wangstares.starveil.core.FPS_MIN
+import cn.wangstares.starveil.core.FPS_PRESETS
+import cn.wangstares.starveil.core.clampFps
+import kotlin.math.roundToInt
 import cn.wangstares.starveil.ui.theme.StarColors
 
 /** 整页画布：暖白底 + 两处很淡的星幕蓝光晕。 */
@@ -377,6 +383,57 @@ fun LabeledSlider(
             Text(valueText, color = StarColors.Violet300, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         StarSlider(value = value, onValueChange = onValueChange, range = range, modifier = Modifier.fillMaxWidth().height(34.dp))
+    }
+}
+
+/** 帧率无级调节：15–60 fps 连续滑杆 + 常用帧率快捷键。 */
+@Composable
+fun FpsPicker(
+    fps: Int,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "帧率",
+) {
+    val value = clampFps(fps)
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = StarColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("$value fps", color = StarColors.Violet300, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(2.dp))
+        StarSlider(
+            value = value.toFloat(),
+            onValueChange = { onChange(clampFps(it.roundToInt())) },
+            range = FPS_MIN.toFloat()..FPS_MAX.toFloat(),
+            modifier = Modifier.fillMaxWidth().height(34.dp),
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("常用", color = StarColors.TextMuted, fontSize = 11.sp)
+            Spacer(Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FPS_PRESETS.forEach { n ->
+                    val active = value == n
+                    Box(
+                        Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (active) StarColors.Violet500 else Color(0xFFF1F3F7))
+                            .clickable { onChange(n) }
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "$n",
+                            color = if (active) StarColors.OnAccent else StarColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("15–60 无级", color = StarColors.TextMuted, fontSize = 10.5.sp)
+        }
     }
 }
 

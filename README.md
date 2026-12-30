@@ -27,7 +27,7 @@
 
 ### 录制（屏幕 + 讲解 + 点击）
 
-- **整屏录制**：`MediaProjection` + `MediaRecorder` 直录 H.264/AAC，30 / 60 fps 可选，前台服务常驻通知栏，可切到任意 App 演示，点通知即可返回结束。
+- **整屏录制**：`MediaProjection` + `MediaRecorder` 直录 H.264/AAC，15–60 fps 无级调节（1 fps 步进，常用 24 / 30 / 50 / 60 一键切换），前台服务常驻通知栏，可切到任意 App 演示，点通知即可返回结束。
 - **麦克风讲解**：与画面同步写入视频；也可以关闭，只录画面。
 - **暂停 / 继续**：暂停期间 `MediaRecorder` 停止写入，计时同步停住，不会在成片里留下空档。
 - **打标记**：录制中一键打点，稍后在时间线上显示为琥珀小旗。
@@ -52,24 +52,24 @@
 
 ### 导出（全本机）
 
-- **MP4（H.264）**：720P / 1080P / 2160P，30 / 60 fps，四档画质（原画 / 精致 / 标准 / 轻量）。`MediaCodec` 硬编 H.264，`MediaMuxer` 封装画面与音轨；画面由 `FrameRenderer` 逐帧合成，音轨按片段裁剪拼接。导出时自动保持屏幕常亮；成片时间线与源时间分离，剪掉片头 / 分割片段后字幕仍落在成片里正确的位置。
+- **MP4（H.264）**：720P / 1080P / 2160P，15–60 fps 无级调节，四档画质（原画 / 精致 / 标准 / 轻量）。`MediaCodec` 硬编 H.264，`MediaMuxer` 封装画面与音轨；画面由 `FrameRenderer` 逐帧合成，音轨按片段裁剪拼接。导出时自动保持屏幕常亮；成片时间线与源时间分离，剪掉片头 / 分割片段后字幕仍落在成片里正确的位置。
 - **M4A 纯音频**：只导出原声与讲解，按剪辑片段裁切。
 - **保存与分享**：Android 10+ 写入相册 `Movies/StarVeil`（音频为 `Music/StarVeil`），支持进度显示、取消与系统分享。
 - **不联网**：没有网络权限申请，画面与声音全部在本机处理。
 
 ---
 
-## 当前版本（v0.4.2）
+## 当前版本（v0.4.3）
 
 | 项目 | 状态 |
 | --- | --- |
 | 本地 `./gradlew assembleDebug` 编译 | ✅ 通过 |
-| 本地单元测试 `./gradlew testDebugUnitTest` | ✅ 50 项全部通过（几何 / 运镜 / 时间线 / SRT / 颜色 / 数据模型 / 用户预设） |
+| 本地单元测试 `./gradlew testDebugUnitTest` | ✅ 54 项全部通过（几何 / 运镜 / 时间线 / SRT / 颜色 / 帧率 / 数据模型 / 用户预设） |
 | Android Lint `./gradlew lintDebug` | ✅ 0 error（仅剩依赖版本提示等 warning） |
 | GitHub Actions 构建 APK | ✅ 已通过（Actions 产物 `starveil-android-debug`，见 `.github/workflows/build.yml`） |
 | 真机录制 / 导出回归 | ⏳ 待真机验证（开发机无 Android 设备与模拟器，仅做编译 + 单测 + Lint 验证） |
 
-> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.4.2 的代码已按官方 API 写好并通过编译、单元测试与 Lint，首次真机使用若遇到问题欢迎提 Issue 一起完善。
+> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.4.3 的代码已按官方 API 写好并通过编译、单元测试与 Lint，首次真机使用若遇到问题欢迎提 Issue 一起完善。
 
 ---
 
@@ -168,7 +168,7 @@ starveil-android/
 │   │   └── TouchAccessibilityService.kt  # 触控观察（Android 15+）
 │   ├── editor/EditorState.kt      # 剪辑状态、撤销重做、全部编辑操作
 │   └── ui/                        # 首页 / 录制 / 剪辑台 / 预览 / 时间线 / 导出 / 取色器 / 组件
-├── app/src/test/java/...          # 50 项 JVM 单元测试（Geometry / ColorMath / Srt / Models / UserPresets）
+├── app/src/test/java/...          # 54 项 JVM 单元测试（Geometry / ColorMath / Srt / Fps / Models / UserPresets）
 ├── docs/                          # banner、图标、架构说明
 └── .github/workflows/build.yml    # CI：assembleDebug + 上传 APK
 ```
@@ -223,6 +223,7 @@ starveil-android/
 
 ## 更新记录
 
+- **v0.4.3 · 帧率无级调节**：录制设置与导出对话框的 30 / 60 两档按钮换成 **15–60 fps 连续滑杆**（1 fps 步进）与常用 24 / 30 / 50 / 60 快捷键；新增 `core/Fps.kt` 统一夹取规则，录制服务、导出器与界面共用；导出默认帧率跟随素材帧率。新增 `FpsTest` 4 项单测（共 54 项）。
 - **v0.4.2 · 开源协议调整**：项目协议由 MIT 改为 **MIT No Attribution（MIT-0）**——去掉「必须保留版权与许可声明」那条附加条款，其余授权与免责条款不变；README 与包元数据同步更新。
 - **v0.4.1 · 几何与运镜修正**：修正「流动跟随」（flow）运镜模式——此前实际与「经典推近」完全一样，现在在连续点击之间平移时会额外多推近一点并封顶 3.2×；修正竖屏画布尺寸：选 1080p 现在导出 1080×1920（720p → 720×1280），不再是 608×1080，与桌面端和导出对话框显示的尺寸一致；补齐 flow 模式与画布尺寸单元测试（共 50 项）。
 - **v0.4.0 · 打磨与排错**：字幕轨支持直接拖动字幕条改出现时间、选中后拖两端白色手柄改起止时长，靠近播放头自动吸附并带触感反馈，选中字幕条内显示正文预览；新增剪映式 HSV 取色器（渐变起止色、字幕颜色，支持十六进制与色板）；「画布」面板新增「我的预设」可保存 / 套用 / 删除（最多 12 套）；首页工程可点铅笔重命名；修复三个导出管线隐患（片段被剪后字幕成片时间错位、MP4 导出前音轨被取消选中导致成片无声、NV12 两平面编码器写入崩溃），导出期间屏幕常亮、EOS 排空更稳；预览同一源时间复用上一帧，修改场景 / 字幕不再重复向系统要帧；补齐 49 项单元测试与 Lint 清零，移除未使用的 media3 依赖。
