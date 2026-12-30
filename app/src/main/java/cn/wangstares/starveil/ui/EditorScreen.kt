@@ -1,5 +1,6 @@
 package cn.wangstares.starveil.ui
 
+import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +73,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -214,6 +218,63 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
     var pps by remember(projectId) { mutableStateOf(initialPps) }
 
     val project = state.project
+
+    // 配乐试听：预览画面目前不播放原声，但会把配乐按播放头同步播放出来，方便选曲与调音量
+    var musicPlayer by remember(projectId) { mutableStateOf<MediaPlayer?>(null) }
+    DisposableEffect(projectId, project.music?.file) {
+        runCatching { musicPlayer?.release() }
+        musicPlayer = null
+        val track = project.music
+        if (track != null) {
+            val f = File(ctx.filesDir, "projects/$projectId/${track.file}")
+            if (f.isFile) {
+                runCatching {
+                    MediaPlayer().apply {
+                        setDataSource(f.absolutePath)
+                        isLooping = true
+                        prepare()
+                    }
+                }.getOrNull()?.let { musicPlayer = it }
+            }
+        }
+        onDispose {
+            runCatching { musicPlayer?.release() }
+            musicPlayer = null
+        }
+    }
+    LaunchedEffect(project.music?.volume, musicPlayer) {
+        val mp = musicPlayer ?: return@LaunchedEffect
+        val v = ((project.music?.volume ?: 80.0) / 100.0).toFloat().coerceIn(0f, 1f)
+        runCatching { mp.setVolume(v, v) }
+    }
+    LaunchedEffect(state.playing, project.music?.file, musicPlayer) {
+        val mp = musicPlayer ?: return@LaunchedEffect
+        if (!state.playing) {
+            runCatching { mp.pause() }
+            return@LaunchedEffect
+        }
+        val dur = runCatching { mp.duration }.getOrDefault(0)
+        if (dur > 0) {
+            runCatching { mp.seekTo(((state.t * 1000.0) % dur).toInt()) }
+            runCatching { mp.start() }
+        }
+        while (state.playing) {
+            delay(500)
+            val p = musicPlayer ?: continue
+            if (runCatching { p.isPlaying }.getOrDefault(false)) {
+                val d = runCatching { p.duration }.getOrDefault(0)
+                if (d > 0) {
+                    val want = ((state.t * 1000.0) % d).toInt()
+                    val cur = runCatching { p.currentPosition }.getOrDefault(0)
+                    val diff = abs(cur - want)
+                    if (diff > 700 && diff < d - 700) runCatching { p.seekTo(want) }
+                }
+            } else if (state.playing) {
+                runCatching { p.start() }
+            }
+        }
+    }
+
     val aspect = ratioAspect(project.scene.ratio)
     val assetAspect = (project.asset.width.toFloat() / project.asset.height.coerceAtLeast(1).toFloat()).let {
         if (it.isFinite() && it > 0.05f) it else 16f / 9f
@@ -479,6 +540,7 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
 private fun EditorToolBar(onPick: (String) -> Unit) {
     val tools = listOf(
         "剪辑" to GlyphKind.Scissors,
+        "音乐" to GlyphKind.Music,
         "运镜" to GlyphKind.Sparkle,
         "调色" to GlyphKind.Palette,
         "字幕" to GlyphKind.Caption,
@@ -520,6 +582,7 @@ private fun EditorToolSheet(
 ) {
     val info = when (tool) {
         "剪辑" -> Triple(GlyphKind.Scissors, "剪辑", "片段 · 标记 · 聚焦点")
+        "音乐" -> Triple(GlyphKind.Music, "音乐", "配乐 · 本地扫描 · 素材库")
         "运镜" -> Triple(GlyphKind.Sparkle, "运镜", "自动推近 · 节奏 · 手动聚焦")
         "调色" -> Triple(GlyphKind.Palette, "调色", "滤镜预设 · 亮度 · 对比度 · 饱和度 · 色相")
         "字幕" -> Triple(GlyphKind.Caption, "字幕", "双语字幕 · SRT · 样式")
@@ -553,6 +616,7 @@ private fun EditorToolSheet(
         ) {
             when (tool) {
                 "剪辑" -> EditSheetContent(state, toast)
+                "音乐" -> MusicSheetContent(state, toast)
                 "运镜" -> MotionSheetContent(state, focusMode, onToggleFocus, toast)
                 "调色" -> ColorSheetContent(state, toast)
                 "字幕" -> CaptionSheetContent(state, onImportSrt, onExportSrt, toast)

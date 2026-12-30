@@ -95,6 +95,33 @@ data class Asset(
 )
 
 @Serializable
+data class MusicTrack(
+    val file: String,
+    val name: String = "",
+    val duration: Double = 0.0,
+    val volume: Double = 80.0,
+    val libraryId: String = "",
+)
+
+@Serializable
+data class LibraryItem(
+    val id: String,
+    /** audio / video */
+    val kind: String,
+    val name: String,
+    val file: String,
+    val sourcePath: String,
+    val size: Long = 0,
+    val duration: Double = 0.0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Double = 30.0,
+    val hasAudio: Boolean = false,
+    val addedAt: Long = 0,
+    val modifiedAt: Long = 0,
+)
+
+@Serializable
 data class Project(
     val id: String,
     val name: String,
@@ -108,6 +135,7 @@ data class Project(
     val scene: Scene = Scene(),
     val zoom: ZoomStyle = ZoomStyle(),
     val audioMute: Boolean = false,
+    val music: MusicTrack? = null,
 )
 
 @Serializable

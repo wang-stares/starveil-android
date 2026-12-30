@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import cn.wangstares.starveil.model.Asset
 import cn.wangstares.starveil.model.Ids
+import cn.wangstares.starveil.model.LibraryItem
+import cn.wangstares.starveil.model.MusicTrack
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Scene
 import cn.wangstares.starveil.model.Segment
@@ -23,6 +25,13 @@ class ProjectStore(context: Context) {
     fun dirOf(id: String): File = File(root, id)
 
     fun videoFile(project: Project): File = File(dirOf(project.id), project.asset.file)
+
+    /** 当前工程目录里的配乐文件；未设置配乐或文件丢失时返回 null。 */
+    fun musicFile(project: Project): File? {
+        val music = project.music ?: return null
+        val f = File(dirOf(project.id), music.file)
+        return if (f.isFile) f else null
+    }
 
     fun list(): List<Project> {
         val out = ArrayList<Project>()
@@ -145,6 +154,62 @@ class ProjectStore(context: Context) {
             dir.deleteRecursively()
             throw e
         }
+    }
+
+    /** 用素材库里的视频新建工程（复制一份到工程目录，素材库本身保持不动）。 */
+    fun createFromLibrary(item: LibraryItem, libraryFile: File): Project {
+        if (item.kind != "video") throw IllegalStateException("只有视频素材可以用来新建工程")
+        if (!libraryFile.isFile) throw IllegalStateException("素材库中的视频文件已丢失，请重新加入素材库")
+        val ext = libraryFile.extension.lowercase().ifEmpty { "mp4" }
+        val id = Ids.new("prj")
+        val dir = dirOf(id).apply { mkdirs() }
+        val fileName = "source.$ext"
+        val dst = File(dir, fileName)
+        try {
+            libraryFile.copyTo(dst, overwrite = true)
+            val meta = probe(dst)
+            val duration = (meta.second.duration * 1000).roundToInt() / 1000.0
+            if (meta.second.width <= 0 || meta.second.height <= 0 || duration <= 0.01) {
+                throw IllegalStateException("素材库中的视频无法识别，请重新导入")
+            }
+            val now = Ids.nowIso()
+            val project = Project(
+                id = id,
+                name = item.name.substringBeforeLast('.').trim().ifEmpty { "素材库视频" }.take(24),
+                createdAt = now,
+                updatedAt = now,
+                asset = meta.second.copy(file = fileName, duration = duration),
+                segments = listOf(Segment(Ids.new("seg"), 0.0, duration)),
+                scene = Scene(),
+                zoom = ZoomStyle(),
+            )
+            save(project)
+            return project
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
+    }
+
+    /** 把素材库里的音乐复制到工程目录，替换旧配乐并返回轨道信息。 */
+    fun attachMusic(projectId: String, item: LibraryItem, libraryFile: File): MusicTrack {
+        if (item.kind != "audio") throw IllegalStateException("请选择音频素材作为配乐")
+        if (!libraryFile.isFile) throw IllegalStateException("素材库中的音乐文件已丢失，请重新加入素材库")
+        val dir = dirOf(projectId)
+        if (!dir.isDirectory) throw IllegalStateException("工程不存在")
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("music.")) f.delete()
+        }
+        val ext = libraryFile.extension.lowercase().ifEmpty { "mp3" }
+        val fileName = "music.$ext"
+        libraryFile.copyTo(File(dir, fileName), overwrite = true)
+        return MusicTrack(
+            file = fileName,
+            name = item.name,
+            duration = item.duration,
+            volume = 80.0,
+            libraryId = item.id,
+        )
     }
 
     /** 读取视频元数据：宽高（考虑旋转）、时长（秒）、是否含音轨。 */

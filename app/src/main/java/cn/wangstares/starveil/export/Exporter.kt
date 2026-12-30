@@ -70,9 +70,9 @@ object Exporter {
         val stamp = System.currentTimeMillis()
         val safeName = project.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "星幕成片" }
         if (options.format == "m4a") {
-            exportAudioOnly(context, project, source, safeName, stamp, onProgress, isCancelled)
+            exportAudioOnly(context, store, project, source, safeName, stamp, onProgress, isCancelled)
         } else {
-            exportVideo(context, project, source, options, safeName, stamp, onProgress, isCancelled)
+            exportVideo(context, store, project, source, options, safeName, stamp, onProgress, isCancelled)
         }
     }
 
@@ -80,6 +80,7 @@ object Exporter {
 
     private fun exportAudioOnly(
         context: Context,
+        store: ProjectStore,
         project: Project,
         source: File,
         name: String,
@@ -87,9 +88,33 @@ object Exporter {
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportResult {
-        if (project.audioMute) throw IllegalStateException("工程已静音原声，请先关闭「静音原声」再导出音频")
-        if (!project.asset.hasAudio) throw IllegalStateException("源视频没有音轨，无法只导出音频")
         if (timelineDuration(project) <= 0.05) throw IllegalStateException("时间线为空，无法导出音频")
+        if (project.music != null) {
+            val musicFile = store.musicFile(project)
+                ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+            val mixed = File(context.cacheDir, "starveil_audio_$stamp.m4a")
+            try {
+                onProgress(Progress(5, "准备音轨"))
+                AudioMixPipeline.buildMixedM4a(
+                    context = context,
+                    project = project,
+                    sourceVideo = source,
+                    musicFile = musicFile,
+                    outM4a = mixed,
+                    isCancelled = isCancelled,
+                ) { stage -> onProgress(Progress(20, stage)) }
+                onProgress(Progress(90, "保存到本地"))
+                val displayName = "${name}_${stamp}.m4a"
+                val uri = publish(context, mixed, displayName, "audio/mp4", true)
+                onProgress(Progress(100, "完成"))
+                return ExportResult(uri, displayName, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            } catch (e: Exception) {
+                mixed.delete()
+                throw e
+            }
+        }
+        if (project.audioMute) throw IllegalStateException("工程已静音原声，且没有配乐，请先关闭「静音原声」或添加音乐再导出音频")
+        if (!project.asset.hasAudio) throw IllegalStateException("源视频没有音轨且没有配乐，无法只导出音频")
         onProgress(Progress(5, "准备音轨"))
         val temp = File(context.cacheDir, "starveil_audio_$stamp.m4a")
         val extractor = MediaExtractor()
@@ -124,6 +149,7 @@ object Exporter {
 
     private fun exportVideo(
         context: Context,
+        store: ProjectStore,
         project: Project,
         source: File,
         options: ExportOptions,
@@ -179,6 +205,8 @@ object Exporter {
         var audioTrack = -1
         var muxerStarted = false
         var extractor: MediaExtractor? = null
+        var mixedAudioFile: File? = null
+        var mixedAudioCopy = false
         var retriever: MediaMetadataRetriever? = null
         val bufferInfo = MediaCodec.BufferInfo()
         var lastFrame: Bitmap? = null
@@ -220,17 +248,46 @@ object Exporter {
         try {
             muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             // 音轨先登记（格式固定），最后再写入采样
-            val hasAudio = project.asset.hasAudio && !project.audioMute
-            if (hasAudio) {
+            if (project.music != null) {
+                // 有配乐：先混合原声 + 配乐并编码成 AAC 临时 M4A，再把整条混音轨复用进成片
+                val musicFile = store.musicFile(project)
+                    ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+                val mixed = File(context.cacheDir, "starveil_mix_$stamp.m4a")
+                mixedAudioFile = mixed
+                onProgress(Progress(1, "混合配乐"))
+                AudioMixPipeline.buildMixedM4a(
+                    context = context,
+                    project = project,
+                    sourceVideo = source,
+                    musicFile = musicFile,
+                    outM4a = mixed,
+                    isCancelled = isCancelled,
+                ) { stage -> onProgress(Progress(1, stage)) }
                 val ex = MediaExtractor()
-                ex.setDataSource(source.absolutePath)
+                ex.setDataSource(mixed.absolutePath)
                 val aIdx = findTrack(ex, "audio/")
                 if (aIdx != null) {
                     ex.selectTrack(aIdx)
                     audioTrack = muxer.addTrack(ex.getTrackFormat(aIdx))
                     extractor = ex
+                    mixedAudioCopy = true
                 } else {
                     ex.release()
+                    throw IllegalStateException("混音结果没有生成可用音轨")
+                }
+            } else {
+                val hasAudio = project.asset.hasAudio && !project.audioMute
+                if (hasAudio) {
+                    val ex = MediaExtractor()
+                    ex.setDataSource(source.absolutePath)
+                    val aIdx = findTrack(ex, "audio/")
+                    if (aIdx != null) {
+                        ex.selectTrack(aIdx)
+                        audioTrack = muxer.addTrack(ex.getTrackFormat(aIdx))
+                        extractor = ex
+                    } else {
+                        ex.release()
+                    }
                 }
             }
 
@@ -305,9 +362,13 @@ object Exporter {
             // 写入音轨采样
             extractor?.let { ex ->
                 if (audioTrack >= 0) {
-                    // 注意：MediaExtractor 只有在音轨处于选中状态时 readSampleData 才能读到采样，
-                    // 这里不能再 unselectTrack，否则成片会丢失整条音轨。
-                    writeAudio(ex, audioTrack, muxer!!, project, isCancelled)
+                    if (mixedAudioCopy) {
+                        copyAllSamples(ex, audioTrack, muxer!!, isCancelled)
+                    } else {
+                        // 注意：MediaExtractor 只有在音轨处于选中状态时 readSampleData 才能读到采样，
+                        // 这里不能再 unselectTrack，否则成片会丢失整条音轨。
+                        writeAudio(ex, audioTrack, muxer!!, project, isCancelled)
+                    }
                 }
             }
 
@@ -332,6 +393,7 @@ object Exporter {
             runCatching { codec.stop() }
             runCatching { codec.release() }
             runCatching { extractor?.release() }
+            runCatching { mixedAudioFile?.delete() }
             runCatching { retriever?.release() }
             lastFrame?.recycle()
             outBitmap.recycle()
@@ -378,6 +440,28 @@ object Exporter {
                 // 片段太短或起点在文件末尾：保持时间线推进
             }
             outAccumUs += max(0L, endUs - startUs)
+        }
+    }
+
+    /** 把已经混好并排好时间戳的 AAC 音轨原样复制进最终 MP4。 */
+    private fun copyAllSamples(
+        extractor: MediaExtractor,
+        audioTrack: Int,
+        muxer: MediaMuxer,
+        isCancelled: () -> Boolean,
+    ) {
+        val buffer = ByteBuffer.allocateDirect(512 * 1024)
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            if (isCancelled()) throw ExportCancelled()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            info.offset = 0
+            info.size = size
+            info.presentationTimeUs = extractor.sampleTime
+            info.flags = 0
+            muxer.writeSampleData(audioTrack, buffer, info)
+            extractor.advance()
         }
     }
 

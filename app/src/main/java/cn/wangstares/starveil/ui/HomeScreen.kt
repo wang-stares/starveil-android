@@ -54,6 +54,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.wangstares.starveil.BuildConfig
+import cn.wangstares.starveil.StarVeilApplication
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.updater.UpdateManager
@@ -91,6 +92,7 @@ fun HomeScreen(
     updates: UpdateManager,
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as StarVeilApplication
     val scope = rememberCoroutineScope()
     val updateState by updates.state.collectAsState()
     var toast by remember { mutableStateOf<String?>(null) }
@@ -99,6 +101,9 @@ fun HomeScreen(
     var renaming by remember { mutableStateOf<Project?>(null) }
     var showMore by remember { mutableStateOf(false) }
     var showAllProjects by remember { mutableStateOf(false) }
+    var showLibrary by remember { mutableStateOf(false) }
+    var libraryKind by remember { mutableStateOf("video") }
+    var libraryBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -160,6 +165,12 @@ fun HomeScreen(
                         }
                     }
                     Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).clickable { showLibrary = true }.padding(vertical = 4.dp),
+                    ) {
+                        Pill("素材库", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         Modifier.clip(RoundedCornerShape(50)).clickable { showMore = true }.padding(vertical = 4.dp),
                     ) {
@@ -390,6 +401,43 @@ fun HomeScreen(
                             lineHeight = 18.sp,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+            }
+
+            /* ---------------- 素材库（二级面板，可滚动） ---------------- */
+            if (showLibrary) {
+                StarBottomSheet(
+                    title = "素材库",
+                    subtitle = "音乐和视频一次导入，所有工程都能复用",
+                    leading = GlyphKind.Folder,
+                    onDismiss = { showLibrary = false },
+                    heightFraction = 0.86f,
+                ) {
+                    LibraryContent(
+                        kind = libraryKind,
+                        onKindChange = { libraryKind = it },
+                        canUseMusic = false,
+                        toast = { toast = it },
+                        onOpenProject = { item ->
+                            if (!libraryBusy) {
+                                libraryBusy = true
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching { store.createFromLibrary(item, app.library.fileOf(item)) }
+                                    }
+                                    libraryBusy = false
+                                    result.onSuccess { created ->
+                                        showLibrary = false
+                                        onRefresh()
+                                        onOpen(created)
+                                    }.onFailure { toast = it.message ?: "新建工程失败" }
+                                }
+                            }
+                        },
+                    )
+                    if (libraryBusy) {
+                        Text("正在用素材库视频新建工程…", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
             }
