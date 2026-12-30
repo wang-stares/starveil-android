@@ -121,7 +121,7 @@ fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandWordmark(Modifier.weight(1f))
-                Pill("v0.4.1 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                Pill("v0.4.2 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
             }
 
             Spacer(Modifier.height(22.dp))

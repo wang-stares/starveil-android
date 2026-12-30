@@ -10,7 +10,7 @@
 
 DogSC 用非常优雅的方式证明了「录屏之后，镜头应该跟着人走」这件事：把鼠标点击变成自动推近与回落，再配合场景化画布、字幕与时间线剪辑，让普通的屏幕录像变成有节奏的成片。StarVeil 学习了这套产品思路与功能特色（自动运镜、场景预设、双语字幕、时间线精剪等），但**不是** DogSC 的官方 Android 版本，也没有移植或包含 DogSC 的源代码、图标、截图或任何美术资源。
 
-StarVeil Android 的界面、品牌（星幕 / StarVeil）、图标、Kotlin / Jetpack Compose 代码、录制服务、逐帧合成器与导出管线均为独立实现，采用 MIT License 发布。
+StarVeil Android 的界面、品牌（星幕 / StarVeil）、图标、Kotlin / Jetpack Compose 代码、录制服务、逐帧合成器与导出管线均为独立实现，采用 MIT No Attribution（MIT-0）发布。
 
 ## 开源依赖
 

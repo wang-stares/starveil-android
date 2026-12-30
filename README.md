@@ -8,7 +8,7 @@
 
 > 灵感来自开源项目 [DogSC](https://github.com/laogou717/dogsc)（MIT，© 2026 神烦老狗）。StarVeil 是独立的 Android 实现，不是官方移植，也不包含 DogSC 的代码或美术资源。详见 [CREDITS.md](CREDITS.md)。
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-2e6bff.svg)](LICENSE)
+[![License: MIT-0](https://img.shields.io/badge/license-MIT--0-2e6bff.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%28API%2026%29-6f8cff)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7f52ff)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202024.12-3ddc84)
@@ -59,7 +59,7 @@
 
 ---
 
-## 当前版本（v0.4.1）
+## 当前版本（v0.4.2）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -69,7 +69,7 @@
 | GitHub Actions 构建 APK | ✅ 已通过（Actions 产物 `starveil-android-debug`，见 `.github/workflows/build.yml`） |
 | 真机录制 / 导出回归 | ⏳ 待真机验证（开发机无 Android 设备与模拟器，仅做编译 + 单测 + Lint 验证） |
 
-> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.4.1 的代码已按官方 API 写好并通过编译、单元测试与 Lint，首次真机使用若遇到问题欢迎提 Issue 一起完善。
+> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.4.2 的代码已按官方 API 写好并通过编译、单元测试与 Lint，首次真机使用若遇到问题欢迎提 Issue 一起完善。
 
 ---
 
@@ -223,6 +223,7 @@ starveil-android/
 
 ## 更新记录
 
+- **v0.4.2 · 开源协议调整**：项目协议由 MIT 改为 **MIT No Attribution（MIT-0）**——去掉「必须保留版权与许可声明」那条附加条款，其余授权与免责条款不变；README 与包元数据同步更新。
 - **v0.4.1 · 几何与运镜修正**：修正「流动跟随」（flow）运镜模式——此前实际与「经典推近」完全一样，现在在连续点击之间平移时会额外多推近一点并封顶 3.2×；修正竖屏画布尺寸：选 1080p 现在导出 1080×1920（720p → 720×1280），不再是 608×1080，与桌面端和导出对话框显示的尺寸一致；补齐 flow 模式与画布尺寸单元测试（共 50 项）。
 - **v0.4.0 · 打磨与排错**：字幕轨支持直接拖动字幕条改出现时间、选中后拖两端白色手柄改起止时长，靠近播放头自动吸附并带触感反馈，选中字幕条内显示正文预览；新增剪映式 HSV 取色器（渐变起止色、字幕颜色，支持十六进制与色板）；「画布」面板新增「我的预设」可保存 / 套用 / 删除（最多 12 套）；首页工程可点铅笔重命名；修复三个导出管线隐患（片段被剪后字幕成片时间错位、MP4 导出前音轨被取消选中导致成片无声、NV12 两平面编码器写入崩溃），导出期间屏幕常亮、EOS 排空更稳；预览同一源时间复用上一帧，修改场景 / 字幕不再重复向系统要帧；补齐 49 项单元测试与 Lint 清零，移除未使用的 media3 依赖。
 - **v0.3.0 · 剪映式剪辑台**：剪辑台整体重排为剪映式布局（深色预览舞台、播放行、居中播放头胶片时间线、底部四工具弹出面板）；新增胶片缩略图、双指缩放时间线、拖动片段两端手柄修剪、点选片段 / 字幕条跳转、全屏预览；补齐 Windows 端已有能力——21:9 画幅、6 套渐变背景与自定义起始 / 结束色、三档运镜节奏、手动聚焦点（播放头居中 / 在预览上点选）、本片运镜列表与整次删除、标记列表与删除、点击记录跳转开关；「字幕样式」并入字幕面板；首页工程卡片改为显示真实视频封面。
@@ -237,4 +238,4 @@ starveil-android/
 
 ## License
 
-[MIT](LICENSE) © 2026 wang-stares
+[MIT No Attribution（MIT-0）](LICENSE) © 2026 wang-stares
