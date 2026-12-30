@@ -75,7 +75,7 @@ import java.util.Locale
 import kotlin.math.min
 
 /**
- * 星幕 Android 剪辑台（v0.3 · 剪映式布局）：
+ * 星幕 Android 剪辑台（v0.4 · 剪映式布局）：
  * 顶栏 → 深色预览舞台 → 播放 / 时间码 / 全屏 → 居中播放头时间线（胶片轨 + 字幕轨 + 运镜轨）
  * → 底部「剪辑 / 运镜 / 字幕 / 画布」工具栏，点开后在底部弹出可滚动面板。
  */
@@ -549,7 +549,7 @@ private fun EditorToolSheet(
                 "剪辑" -> EditSheetContent(state, toast)
                 "运镜" -> MotionSheetContent(state, focusMode, onToggleFocus, toast)
                 "字幕" -> CaptionSheetContent(state, onImportSrt, onExportSrt, toast)
-                else -> SceneSheetContent(state)
+                else -> SceneSheetContent(state, toast)
             }
         }
     }

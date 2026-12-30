@@ -74,6 +74,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
         playing = false
         project = prev
         t = t.coerceIn(0.0, duration)
+        sanitizeSelection()
         saved = false
         historyVersion++
     }
@@ -84,8 +85,19 @@ class EditorState(val store: ProjectStore, initial: Project) {
         playing = false
         project = next
         t = t.coerceIn(0.0, duration)
+        sanitizeSelection()
         saved = false
         historyVersion++
+    }
+
+    /** 撤销 / 重做后，选中的片段或字幕可能已不存在，这里把选择修回合法值。 */
+    private fun sanitizeSelection() {
+        if (project.segments.none { it.id == selectedSegmentId }) {
+            selectedSegmentId = project.segments.firstOrNull()?.id
+        }
+        if (selectedCaptionId != null && project.captions.none { it.id == selectedCaptionId }) {
+            selectedCaptionId = null
+        }
     }
 
     fun markSaved() {
@@ -156,9 +168,11 @@ class EditorState(val store: ProjectStore, initial: Project) {
     /* ------------------------------ 字幕 ------------------------------ */
 
     fun addCaptionAtPlayhead(): Caption {
-        val start = t.coerceIn(0.0, max(0.0, duration - 0.4))
-        val end = min(duration.coerceAtLeast(start + 0.4), start + 2.4)
-        val cap = Caption(Ids.new("cap"), start, start + end - start, "双击编辑字幕")
+        val total = duration
+        val start = t.coerceIn(0.0, max(0.0, total - 0.4))
+        // 默认长 2.4 秒，且不越过成片结尾；成片过短时保底 0.2 秒
+        val end = min(start + 2.4, max(start + 0.2, total))
+        val cap = Caption(Ids.new("cap"), start, end, "双击编辑字幕")
         mutate { p -> p.copy(captions = (p.captions + cap).sortedBy { it.start }) }
         selectedCaptionId = cap.id
         return cap

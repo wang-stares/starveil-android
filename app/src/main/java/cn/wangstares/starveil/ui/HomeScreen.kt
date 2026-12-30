@@ -82,6 +82,7 @@ fun HomeScreen(
     var toast by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Project?>(null) }
+    var renaming by remember { mutableStateOf<Project?>(null) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -120,7 +121,7 @@ fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandWordmark(Modifier.weight(1f))
-                Pill("v0.3.0 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                Pill("v0.4.0 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
             }
 
             Spacer(Modifier.height(22.dp))
@@ -215,7 +216,7 @@ fun HomeScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     projects.forEach { p ->
-                        ProjectCard(project = p, onClick = { onOpen(p) }, onDelete = { deleting = p })
+                        ProjectCard(project = p, onClick = { onOpen(p) }, onDelete = { deleting = p }, onRename = { renaming = p })
                     }
                 }
             }
@@ -251,6 +252,30 @@ fun HomeScreen(
                 ToastPill(toast!!)
             }
         }
+    }
+
+    renaming?.let { p ->
+        TextInputDialog(
+            title = "重命名工程",
+            subtitle = "只改名字，不影响剪辑内容",
+            initial = p.name,
+            placeholder = "工程名称",
+            confirmLabel = "保存",
+            maxLength = 24,
+            onDismiss = { renaming = null },
+            onConfirm = { name ->
+                renaming = null
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) { store.rename(p.id, name) }
+                    if (updated != null) {
+                        onRefresh()
+                        toast = "已改名为「${updated.name}」"
+                    } else {
+                        toast = "名称不能为空，未修改"
+                    }
+                }
+            },
+        )
     }
 
     deleting?.let { p ->
@@ -313,7 +338,7 @@ private fun EmptyProjectCard(onRecord: () -> Unit) {
 }
 
 @Composable
-private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit, onRename: () -> Unit = {}) {
     val count = project.clicks.count { it.enabled }
     val ctx = LocalContext.current
     val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
@@ -369,7 +394,17 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
             )
         }
         Column(Modifier.weight(1f).padding(start = 13.dp)) {
-            Text(project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRename).padding(5.dp),
+                ) {
+                    Glyph(GlyphKind.Pencil, tint = StarColors.TextMuted, size = 13.dp)
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps",

@@ -39,13 +39,17 @@ import kotlinx.coroutines.withContext
  * 实时预览采用「抽帧 + 节流」策略（约 12–15 fps），导出时才逐帧精确合成。
  */
 class PreviewEngine(private val videoPath: String) : AutoCloseable {
-    private val retriever = MediaMetadataRetriever().apply { setDataSource(videoPath) }
+    // 素材缺失或损坏时不崩溃：拿不到 retriever 就只画背景与字幕
+    private val retriever: MediaMetadataRetriever? = runCatching {
+        MediaMetadataRetriever().apply { setDataSource(videoPath) }
+    }.getOrNull()
     private var renderer: FrameRenderer? = null
     private var cachedProject: Project? = null
     private var cachedW = 0
     private var cachedH = 0
     private var out: Bitmap? = null
     private var lastVideoFrame: Bitmap? = null
+    private var lastFrameSrcT: Double = Double.NaN
     private var closed = false
 
     @Synchronized
@@ -54,10 +58,14 @@ class PreviewEngine(private val videoPath: String) : AutoCloseable {
         if (renderer == null || cachedProject != project || cachedW != width || cachedH != height) {
             renderer = FrameRenderer(project, width, height)
             cachedProject = project
+            if (cachedW != width || cachedH != height || out == null) {
+                out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                // 只有输出尺寸变化时才丢弃已取的源帧；改场景/改字幕时播放头没动，不必重新向系统要帧
+                lastVideoFrame = null
+                lastFrameSrcT = Double.NaN
+            }
             cachedW = width
             cachedH = height
-            out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            lastVideoFrame = null
         }
         val bmp = out ?: return null
         val canvas = Canvas(bmp)
@@ -72,10 +80,18 @@ class PreviewEngine(private val videoPath: String) : AutoCloseable {
     }
 
     private fun frameAt(srcT: Double): Bitmap? {
+        val r = retriever ?: return lastVideoFrame
+        // 同一源时间（误差 1ms 内）直接复用上一帧：暂停调滑杆、拖字幕时省掉一次耗时 seek
+        if (lastVideoFrame != null && !lastFrameSrcT.isNaN() && kotlin.math.abs(srcT - lastFrameSrcT) < 0.001) {
+            return lastVideoFrame
+        }
         val us = (srcT.coerceAtLeast(0.0) * 1_000_000).toLong()
-        val frame = runCatching { retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
-            ?: runCatching { retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
-        if (frame != null) lastVideoFrame = frame
+        val frame = runCatching { r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
+            ?: runCatching { r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
+        if (frame != null) {
+            lastVideoFrame = frame
+            lastFrameSrcT = srcT
+        }
         return frame ?: lastVideoFrame
     }
 
@@ -83,10 +99,11 @@ class PreviewEngine(private val videoPath: String) : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { retriever.release() }
+        runCatching { retriever?.release() }
         runCatching { out?.recycle() }
         out = null
         lastVideoFrame = null
+        lastFrameSrcT = Double.NaN
     }
 }
 

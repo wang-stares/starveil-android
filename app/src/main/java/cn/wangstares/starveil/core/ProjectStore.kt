@@ -48,6 +48,14 @@ class ProjectStore(context: Context) {
         return stamped
     }
 
+    /** 重命名工程；名字去首尾空格并限长 24 字，空名不改。返回更新后的工程。 */
+    fun rename(id: String, name: String): Project? {
+        val p = load(id) ?: return null
+        val trimmed = name.trim().take(24)
+        if (trimmed.isEmpty()) return null
+        return save(p.copy(name = trimmed))
+    }
+
     fun delete(id: String) {
         val dir = dirOf(id)
         if (dir.canonicalPath.startsWith(root.canonicalPath)) dir.deleteRecursively()

@@ -5,9 +5,11 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -48,8 +50,9 @@ fun rememberFilmstrip(videoPath: String, duration: Double, count: Int = 48): Sna
 /** 单个视频封面帧（首页工程卡片用）。 */
 @Composable
 fun rememberVideoCover(videoPath: String, atSec: Double = 0.0): ImageBitmap? {
-    val state = produceState<ImageBitmap?>(initialValue = null, videoPath, atSec) {
-        value = withContext(Dispatchers.IO) {
+    var cover by remember(videoPath, atSec) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(videoPath, atSec) {
+        cover = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(videoPath)
@@ -61,7 +64,7 @@ fun rememberVideoCover(videoPath: String, atSec: Double = 0.0): ImageBitmap? {
             }
         }
     }
-    return state.value
+    return cover
 }
 
 private fun decodeScaled(r: MediaMetadataRetriever, sec: Double, reqW: Int, reqH: Int): Bitmap? {

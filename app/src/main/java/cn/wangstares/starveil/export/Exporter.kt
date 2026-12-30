@@ -156,11 +156,14 @@ object Exporter {
         var yuv: ByteArray? = null
 
         fun drain(endOfStream: Boolean) {
+            var idleWaits = 0
             while (true) {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 50_000 else 0)
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    if (endOfStream) throw IllegalStateException("编码器输出超时")
-                    return
+                    if (!endOfStream) return
+                    // 部分编码器在写入 EOS 后需要数轮排空，最多等 3 秒再判定超时
+                    if (++idleWaits > 60) throw IllegalStateException("编码器输出超时")
+                    continue
                 }
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val m = muxer!!
@@ -213,7 +216,9 @@ object Exporter {
                     if (isCancelled()) throw ExportCancelled()
                     val localT = j.toDouble() / outFps
                     val srcT = (seg.start + localT).coerceAtMost(seg.end)
-                    val timelineT = seg.start + localT
+                    // 成片时间线时间 = 已输出帧数 / 帧率；不能直接用源时间 seg.start，
+                    // 否则剪掉片头或分割后字幕/叠加层在成片里的出现时刻会整体错位。
+                    val timelineT = frameIndex.toDouble() / outFps
                     val timeUs = (srcT * 1_000_000.0).toLong()
                     var frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                     if (frame == null) frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -271,7 +276,8 @@ object Exporter {
             // 写入音轨采样
             extractor?.let { ex ->
                 if (audioTrack >= 0) {
-                    ex.unselectTrack(findTrack(ex, "audio/") ?: 0)
+                    // 注意：MediaExtractor 只有在音轨处于选中状态时 readSampleData 才能读到采样，
+                    // 这里不能再 unselectTrack，否则成片会丢失整条音轨。
                     writeAudio(ex, audioTrack, muxer!!, project, isCancelled)
                 }
             }
@@ -327,7 +333,7 @@ object Exporter {
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = outAccumUs + (pts - startUs)
-                    info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    info.flags = 0
                     muxer.writeSampleData(audioTrack, buffer, info)
                     wroteAny = true
                 }
@@ -411,22 +417,55 @@ object Exporter {
                 off += yPixStride
             }
         }
-        val uPlane = planes[1]
-        val vPlane = planes[2]
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
         val cw = minOf(uvW, (image.width + 1) / 2)
         val ch = minOf(uvH, (image.height + 1) / 2)
-        for (row in 0 until ch) {
-            var uOff = row * uPlane.rowStride
-            var vOff = row * vPlane.rowStride
-            val uBase = ySize + row * uvW
-            val vBase = ySize + uvSize + row * uvW
-            for (col in 0 until cw) {
-                uBuf.put(uOff, buf[uBase + col])
-                vBuf.put(vOff, buf[vBase + col])
-                uOff += uPlane.pixelStride
-                vOff += vPlane.pixelStride
+        if (planes.size >= 3) {
+            // I420 / YV12 等平面布局：U、V 各占一个平面
+            val uPlane = planes[1]
+            val vPlane = planes[2]
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+            for (row in 0 until ch) {
+                var uOff = row * uPlane.rowStride
+                var vOff = row * vPlane.rowStride
+                val uBase = ySize + row * uvW
+                val vBase = ySize + uvSize + row * uvW
+                for (col in 0 until cw) {
+                    uBuf.put(uOff, buf[uBase + col])
+                    vBuf.put(vOff, buf[vBase + col])
+                    uOff += uPlane.pixelStride
+                    vOff += vPlane.pixelStride
+                }
+            }
+        } else {
+            // NV12 / NV21 等半平面布局：只有 2 个平面，UV 交错存放。
+            // 很多机型的 COLOR_FormatYUV420Flexible 输入 Image 就是这种两平面格式，
+            // 直接取 planes[2] 会抛 ArrayIndexOutOfBoundsException 导致导出失败。
+            val uvPlane = planes[1]
+            val uvBuf = uvPlane.buffer
+            val ps = uvPlane.pixelStride
+            val uvRowStride = uvPlane.rowStride
+            if (ps >= 2) {
+                for (row in 0 until ch) {
+                    var off = row * uvRowStride
+                    val uBase = ySize + row * uvW
+                    val vBase = ySize + uvSize + row * uvW
+                    for (col in 0 until cw) {
+                        uvBuf.put(off, buf[uBase + col])
+                        uvBuf.put(off + 1, buf[vBase + col])
+                        off += ps
+                    }
+                }
+            } else {
+                // 罕见的单字节步长两平面格式：只能写 U，V 保持 0 会导致偏绿，做降级保护避免崩溃
+                for (row in 0 until ch) {
+                    var off = row * uvRowStride
+                    val uBase = ySize + row * uvW
+                    for (col in 0 until cw) {
+                        uvBuf.put(off, buf[uBase + col])
+                        off += ps
+                    }
+                }
             }
         }
         return buf

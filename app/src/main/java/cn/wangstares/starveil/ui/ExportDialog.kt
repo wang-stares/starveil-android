@@ -1,8 +1,12 @@
 package cn.wangstares.starveil.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +75,14 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
     var result by remember { mutableStateOf<Exporter.ExportResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val cancelFlag = remember { AtomicBoolean(false) }
+
+    // 导出期间保持屏幕常亮，避免长视频导出到一半息屏被系统冻结
+    val hostActivity = remember(ctx) { ctx.findActivity() }
+    DisposableEffect(exporting) {
+        val win = hostActivity?.window
+        if (exporting) win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { if (exporting) win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
 
     fun startExport() {
         if (exporting) return
@@ -272,4 +285,10 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

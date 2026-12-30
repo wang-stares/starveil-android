@@ -20,6 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.UserPresets
 import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.editor.EditorState
 import cn.wangstares.starveil.editor.sourceToTimeline
@@ -374,6 +380,8 @@ fun MotionSheetContent(
 fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: () -> Unit, toast: (String) -> Unit) {
     val p = state.project
     val scene = p.scene
+    var colorPicker by remember { mutableStateOf(false) }
+    val captionColors = listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             SmallChip("＋ 播放头添加") {
@@ -463,8 +471,8 @@ fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt
             })
             Text("字幕颜色", color = StarColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A").forEach { hex ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                captionColors.forEach { hex ->
                     val active = scene.captionColor.equals(hex, ignoreCase = true)
                     Box(
                         Modifier
@@ -475,9 +483,39 @@ fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt
                             .clickable { state.updateScene { it.copy(captionColor = hex) } }
                     )
                 }
+                val isCustom = captionColors.none { it.equals(scene.captionColor, ignoreCase = true) }
+                val customValid = runCatching { Color(scene.captionColor.toColorInt()) }.getOrNull()
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (isCustom && customValid != null) customValid else StarColors.AccentSoft)
+                        .border(if (isCustom) 2.dp else 1.dp, if (isCustom) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                        .clickable { colorPicker = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!isCustom) Glyph(GlyphKind.Plus, tint = StarColors.Violet500, size = 13.dp)
+                }
             }
+            Text(
+                if (captionColors.any { it.equals(scene.captionColor, ignoreCase = true) }) "点最右侧的 ＋ 用取色器选任意颜色" else "当前为自定义颜色 ${scene.captionColor}，点最右侧色块可重新取色",
+                color = StarColors.TextMuted, fontSize = 10.5.sp, modifier = Modifier.padding(top = 7.dp),
+            )
         }
         Spacer(Modifier.height(4.dp))
+    }
+    if (colorPicker) {
+        ColorPickerDialog(
+            initialHex = scene.captionColor,
+            title = "字幕颜色",
+            extraSwatches = captionColors,
+            onDismiss = { colorPicker = false },
+            onConfirm = { hex ->
+                state.updateScene { it.copy(captionColor = hex) }
+                colorPicker = false
+                toast("字幕颜色已改为 $hex")
+            },
+        )
     }
 }
 
@@ -529,8 +567,13 @@ private val START_COLORS = listOf("#0B1026", "#22397D", "#2E6BFF", "#35275F", "#
 private val END_COLORS = listOf("#05060B", "#080D1F", "#0C0F24", "#101A3B", "#D6E2FA", "#EDF3FF", "#130E12", "#F4F7FF")
 
 @Composable
-fun SceneSheetContent(state: EditorState) {
+fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
     val scene = state.project.scene
+    val ctx = LocalContext.current
+    var userPresets by remember { mutableStateOf(UserPresets.load(ctx)) }
+    var savePresetOpen by remember { mutableStateOf(false) }
+    var pickerTarget by remember { mutableStateOf<String?>(null) } // "from" / "to"
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("画幅比例")
         Segmented(
@@ -539,13 +582,52 @@ fun SceneSheetContent(state: EditorState) {
             { r -> state.updateScene { it.copy(ratio = r) } },
             Modifier.fillMaxWidth(),
         )
-        SectionLabel("场景预设")
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("场景预设", Modifier.weight(1f))
+            Text("我的预设 ${userPresets.size}", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(end = 8.dp))
+            SmallChip("＋ 存为预设") { savePresetOpen = true }
+        }
         ScenePresets.all.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { preset ->
-                    PresetTile(preset, active = preset.scene == scene, onClick = { state.applyPreset(preset) }, modifier = Modifier.weight(1f))
+                    PresetTile(preset, active = preset.scene == scene, onClick = {
+                        state.applyPreset(preset)
+                        toast("已套用「${preset.name}」")
+                    }, modifier = Modifier.weight(1f))
                 }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (userPresets.isEmpty()) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 13.dp, vertical = 10.dp), shape = RoundedCornerShape(14.dp)) {
+                Text(
+                    "调好背景、留白、圆角与画幅后，点右上角「＋ 存为预设」，就能把自己的风格存下来，下次一键套用。",
+                    color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
+                )
+            }
+        } else {
+            userPresets.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { preset ->
+                        PresetTile(
+                            preset, active = preset.scene == scene,
+                            onClick = {
+                                state.applyPreset(preset)
+                                toast("已套用「${preset.name}」")
+                            },
+                            onDelete = {
+                                val next = userPresets.filterNot { it.id == preset.id }
+                                if (UserPresets.save(ctx, next)) {
+                                    userPresets = next
+                                    toast("已删除预设「${preset.name}」")
+                                } else toast("删除失败，请重试")
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
 
@@ -571,11 +653,17 @@ fun SceneSheetContent(state: EditorState) {
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("自定义渐变", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(scene.bgName, color = StarColors.TextMuted, fontSize = 11.sp)
+                Text(if (scene.bgName.isBlank()) "自定义渐变" else scene.bgName, color = StarColors.TextMuted, fontSize = 11.sp)
             }
-            Text("起始色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)) {
+                Text("起始色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                SmallChip("取色器") { pickerTarget = "from" }
+            }
             ColorDots(START_COLORS, scene.bgFrom) { hex -> state.updateScene { it.copy(bgFrom = hex, bgName = "自定义渐变") } }
-            Text("结束色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)) {
+                Text("结束色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                SmallChip("取色器") { pickerTarget = "to" }
+            }
             ColorDots(END_COLORS, scene.bgTo) { hex -> state.updateScene { it.copy(bgTo = hex, bgName = "自定义渐变") } }
         }
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
@@ -602,31 +690,96 @@ fun SceneSheetContent(state: EditorState) {
         }
         Spacer(Modifier.height(4.dp))
     }
+
+    if (pickerTarget != null) {
+        val target = pickerTarget ?: "from"
+        val isFrom = target == "from"
+        ColorPickerDialog(
+            initialHex = if (isFrom) scene.bgFrom else scene.bgTo,
+            title = if (isFrom) "渐变起始色" else "渐变结束色",
+            extraSwatches = if (isFrom) START_COLORS else END_COLORS,
+            onDismiss = { pickerTarget = null },
+            onConfirm = { hex ->
+                state.updateScene {
+                    if (isFrom) it.copy(bgFrom = hex, bgName = "自定义渐变") else it.copy(bgTo = hex, bgName = "自定义渐变")
+                }
+                pickerTarget = null
+                toast("已应用自定义颜色 $hex")
+            },
+        )
+    }
+
+    if (savePresetOpen) {
+        TextInputDialog(
+            title = "存为我的预设",
+            subtitle = "保存当前画幅、背景、留白、圆角、阴影与字幕样式",
+            initial = "我的预设 ${userPresets.size + 1}",
+            placeholder = "给预设起个名字",
+            confirmLabel = "保存预设",
+            maxLength = 14,
+            onDismiss = { savePresetOpen = false },
+            onConfirm = { name ->
+                val preset = UserPresets.makePreset(name, state.project.scene, userPresets)
+                val next = (listOf(preset) + userPresets).take(12)
+                if (UserPresets.save(ctx, next)) {
+                    userPresets = next
+                    savePresetOpen = false
+                    toast("已保存预设「${preset.name}」")
+                } else {
+                    savePresetOpen = false
+                    toast("保存失败，请检查存储空间后重试")
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun PresetTile(preset: ScenePreset, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
-            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(9.dp))
-                .background(Brush.linearGradient(listOf(Color(preset.scene.bgFrom.toColorInt()), Color(preset.scene.bgTo.toColorInt())))),
-            contentAlignment = Alignment.Center,
+private fun PresetTile(
+    preset: ScenePreset,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onDelete: (() -> Unit)? = null,
+) {
+    Box(modifier) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick)
+                .padding(5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val rw = when (preset.scene.ratio) { "9:16" -> 0.34f; "1:1" -> 0.55f; "4:3" -> 0.66f; "21:9" -> 0.86f; else -> 0.74f }
             Box(
-                Modifier.fillMaxWidth(rw).fillMaxHeight(0.62f).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.94f))
-            )
+                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(9.dp))
+                    .background(Brush.linearGradient(listOf(Color(preset.scene.bgFrom.toColorInt()), Color(preset.scene.bgTo.toColorInt())))),
+                contentAlignment = Alignment.Center,
+            ) {
+                val rw = when (preset.scene.ratio) { "9:16" -> 0.34f; "1:1" -> 0.55f; "4:3" -> 0.66f; "21:9" -> 0.86f; else -> 0.74f }
+                Box(
+                    Modifier.fillMaxWidth(rw).fillMaxHeight(0.62f).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.94f))
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(preset.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
-        Spacer(Modifier.height(4.dp))
-        Text(preset.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (onDelete != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC0D0F16))
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(GlyphKind.Close, tint = Color.White, size = 9.dp)
+            }
+        }
     }
 }
 

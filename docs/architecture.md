@@ -14,9 +14,11 @@
                               │
 ┌─────────────────────────── 剪辑 ───────────────────────────┐
 │ EditorState（project / t / playing / 撤销重做栈）
-│   ├─ PreviewFrame：PreviewEngine → FrameRenderer(小尺寸) → ImageBitmap
-│   ├─ EditorTimeline：居中播放头胶片时间线（缩略图 / 字幕轨 / 运镜事件轨）
+│   ├─ PreviewFrame：PreviewEngine → FrameRenderer(小尺寸) → ImageBitmap（同源时间复用上一帧）
+│   ├─ EditorTimeline：居中播放头胶片时间线（缩略图 / 可拖拽字幕轨 / 运镜事件轨）
 │   ├─ EditorToolSheet：剪辑 / 运镜 / 字幕 / 画布 四个底部弹出面板
+│   ├─ ColorPickerDialog / TextInputDialog：HSV 取色器、预设命名与工程重命名
+│   ├─ UserPresets：filesDir/user_scene_presets.json（我的场景预设）
 │   └─ 自动保存：project 变化后 550ms → ProjectStore.save
 └────────────────────────────────────────────────────────────┘
                               │
@@ -90,11 +92,14 @@
 
 ## 预览（`ui/PreviewView.kt`、`ui/TimelineView.kt`）
 
-- `PreviewEngine`：持有一个 `MediaMetadataRetriever`、按 `(project, 宽, 高)` 缓存 `FrameRenderer` 与输出位图；`timelineToSource` 把成片时间映射到源时间，取最近帧（失败回退关键帧 / 上一帧）交给 `FrameRenderer`。
+- `PreviewEngine`：持有一个 `MediaMetadataRetriever`（`runCatching` 保护，素材损坏时只画背景与字幕）、按 `(project, 宽, 高)` 缓存 `FrameRenderer` 与输出位图；`timelineToSource` 把成片时间映射到源时间，取最近帧（失败回退关键帧 / 上一帧）交给 `FrameRenderer`。同一源时间（±1ms）直接复用上一帧，暂停下拖滑杆、改字幕不再反复向系统要帧；只有输出尺寸变化才丢弃源帧。**改场景 / 改字幕不会重置 `lastVideoFrame`。**
 - `PreviewFrame`：以 72ms 间隔轮询最新的 `(project, t)`，有变化才在 `Dispatchers.Default` 上重新合成，避免播放时排队堆积。
 - `EditorTimeline`（`ui/TimelineView.kt`）：剪映式时间线，播放头固定在正中，轨道以 `x = 中心 + (tt - t) × pps` 绘制。单指拖动 = 搓动播放头，双指捏合 = 调整 `pps`（14–280 dp/s）；轻点主轨选中片段并跳转，轻点字幕条选中字幕并打开字幕面板，轻点事件轨圆点跳到对应运镜；选中片段两端绘制白色手柄，`beginGestureEdit / gestureEdit / endGestureEdit` 连续修剪片头 / 片尾并合并成一步撤销。
+- **字幕条手势**：按下时先命中已选中字幕的左右手柄（±20dp，取靠近的一侧），否则命中字幕本体进入「平移」模式；移动超过 6dp 开始用 `gestureEdit` 实时改 `start/end`（最短 0.2s，整体平移保持时长并夹在 `0..duration` 内），距播放头 8dp 以内自动吸附；拖动时 `selectedCaptionId` 跟随目标字幕，顶部 `Pill` 显示 `字幕 mm:ss.d → mm:ss.d` / `字幕起点` / `字幕终点`，并触发 `HapticFeedbackType.TextHandleMove`；松手 `endGestureEdit()` 合并为一步撤销，未移动则交给轻点逻辑打开字幕面板。片尾手柄同样会吸附到播放头对应的成片时间。
+- **字幕条绘制**：未选中为 62% 透明度琥珀条；选中为星幕蓝底 + 内嵌琥珀条 + 按宽度裁剪的深色正文预览（`clipPath` + `nativeCanvas.drawText`）+ 两端 5dp 宽白色手柄（带蓝色描边与中线，高 `CAP_H + 8dp`，略超出轨道方便抓取）。
+- **取色与预设**：`ColorPickerDialog`（`ui/ColorPicker.kt`）用 Compose Canvas 画 HSV 方块与色相条，`awaitEachGesture` 支持点按 + 拖动；`#RRGGBB` 输入由 `ColorMath.normalizeHex/hexToHsv/hsvToHex`（`core/ColorMath.kt`，纯 Kotlin）驱动。「画布」面板的「＋ 存为预设」把当前 `Scene` 经 `TextInputDialog` 命名后写入 `UserPresets`（`filesDir/user_scene_presets.json`，上限 12 套，重名自动加序号），与内置预设共用 `PresetTile`，右上角小 × 删除。
 - 胶片缩略图（`ui/Filmstrip.kt`）：`rememberFilmstrip` 按源时长均匀抽取 56 帧（`getScaledFrameAtTime` 优先，失败回退 `getFrameAtTime`），逐帧发布到 `SnapshotStateList`，时间线先出占位色块再逐步点亮；主轨按源时间桶裁剪绘制。`rememberVideoCover` 取首帧用于首页工程卡片。
-- 底部工具面板（`ui/EditorTabs.kt`）：`EditSheetContent`（分割 / 删除 / 标记 / 聚焦点列表）、`MotionSheetContent`（自动运镜、风格、三档节奏、缓动、倍率、停留、手动聚焦、本片运镜）、`CaptionSheetContent`（字幕列表、对齐播放头、SRT、字幕样式）、`SceneSheetContent`（5 画幅、6 预设、6 背景 + 自定义渐变、布局滑杆、涟漪）。
+- 底部工具面板（`ui/EditorTabs.kt`）：`EditSheetContent`（分割 / 删除 / 标记 / 聚焦点列表）、`MotionSheetContent`（自动运镜、风格、三档节奏、缓动、倍率、停留、手动聚焦、本片运镜）、`CaptionSheetContent`（字幕列表、对齐播放头、SRT、字幕样式 + 字幕取色）、`SceneSheetContent`（5 画幅、6 内置预设 + 我的预设、6 背景 + 自定义渐变与起止色取色器、布局滑杆、涟漪）。
 - 全屏预览：`EditorScreen` 内全屏覆盖层，轻点切换播放、双击或按钮退出；「在预览上点选聚焦点」模式把点击坐标经 `visibleRect` 反算成源画面归一化坐标，调用 `addZoomPointAtPlayhead(x, y)`。
 - 播放：`LaunchedEffect(playing)` 用 `withFrameNanos` 累加真实帧间隔推进 `t`，到末尾自动暂停。
 
@@ -103,18 +108,29 @@
 - `project`（`mutableStateOf`）、`t`、`playing`、`selectedSegmentId`、`selectedCaptionId`、`saved`、`historyVersion`。
 - `mutate {}`：入 undo 栈（上限 60）、清空 redo、暂停播放、写回 project、裁剪 `t`、标记未保存。
 - 操作：`splitAtPlayhead`（两侧至少 0.12s）、`deleteSelectedSegment`（至少保留 1 段）、`trimSelected("left"|"right")`（至少 0.2s）、`addCaptionAtPlayhead`（默认 2.4s）、`updateCaption / deleteCaption / replaceCaptions`、`addMarker / deleteMarker`、`toggleClick / deleteClick`、`addZoomPointAtPlayhead(x, y)`（手动聚焦点）、`deleteZoomSession`（整次删除合并后的运镜）、`updateScene / applyPreset / updateZoom`、`rename`、`jumpTo / jumpToSource`。
-- 拖动修剪用 `beginGestureEdit()` → `gestureEdit {}`（不压撤销栈的实时修改）→ `endGestureEdit()`（整段拖动只记一步撤销）；双指缩放或手势被打断时 `cancelGestureEdit()` 回滚。
+- 拖动修剪用 `beginGestureEdit()` → `gestureEdit {}`（不压撤销栈的实时修改）→ `endGestureEdit()`（整段拖动只记一步撤销，工程没变时不入栈）；双指缩放或手势被打断时 `cancelGestureEdit()` 回滚。片段手柄与字幕条共用同一套手势事务。
+- `undo()/redo()` 后会调用 `sanitizeSelection()`：选中片段已不存在则回退到第一段，选中字幕已不存在则清空；`addCaptionAtPlayhead()` 的默认 2.4s 不会越过成片结尾（最短保底 0.2s）。
 - 自动保存：`LaunchedEffect(state.project)` 550ms 防抖，保存后若工程未再变则 `markSaved()`。
 
 ## 导出（`export/Exporter.kt`）
 
 - **画幅**：`canvasSize(scene.ratio, options.height)`，宽高取偶数；H.264 编码器 `COLOR_FormatYUV420Flexible`，`BITRATE_MODE_VBR`，码率 `w×h×fps×0.16 × 画质系数`（CRF ≤16 → 2.2，≤18 → 1.7，≤20 → 1.35，≤23 → 1.0，否则 0.7），GOP = 1 秒。
 - **逐帧循环**：对每个片段按成片帧序计算成片时间 → `timelineToSource` → `getFrameAtTime(OPTION_CLOSEST)`（失败回退 `OPTION_CLOSEST_SYNC` / 上一帧）→ `FrameRenderer.render` → `getPixels` → `fillYuv`（BT.601 limited，支持任意 `pixelStride` / 行填充）→ `queueInputBuffer(pts = frameIndex × 1e6 / fps)` → 排空编码器输出写入 `MediaMuxer`。
-- **音轨**：视频完成后取消选择视频轨，保留音频轨：`MediaExtractor` 定位源文件，逐片段 `seekTo(PREVIOUS_SYNC)` 并重映射 PTS 写入 muxer，实现与剪辑片段一致的裁切拼接。源文件无音轨时自动跳过（无声成片）。
+  - **成片时间 vs 源时间（v0.4 修复）**：`srcT = seg.start + localT` 用于取帧与涟漪，`timelineT = frameIndex / outFps`（输出帧序号换算的成片时间，与 PTS 严格一致）用于字幕；旧实现误用 `seg.start + localT`，剪掉片头或分割后字幕在成片里的出现时刻会整体错位。
+  - **排空**：写入 EOS 后 `dequeueOutputBuffer` 最多等待 60 × 50ms 再判超时，避免慢编码器偶发失败。
+- **音轨**：视频编码完成后，同一个已选中音轨的 `MediaExtractor` 按片段 `seekTo(PREVIOUS_SYNC)` 重映射 PTS 写入 muxer（`outAccumUs + (pts - startUs)`），实现与剪辑片段一致的裁切拼接；**不再 `unselectTrack`**（旧实现在读取采样前取消了音轨选择，`readSampleData` 读不到数据，成片会整条丢音轨）。源文件无音轨时自动跳过（无声成片）；音频采样 `flags = 0`。
+- **YUV 写入（v0.4 兼容性修复）**：`COLOR_FormatYUV420Flexible` 的输入 `Image` 在部分机型上是 **NV12 两平面**格式（`planes.size == 2`，UV 交错、`pixelStride = 2`），旧实现直接取 `planes[2]` 会越界崩溃；现在按 `planes.size >= 3` 走 I420 平面写入，否则按 UV 交错写入 `planes[1]`。Y 平面按 `rowStride / pixelStride` 写入，兼容行填充。
+- **保持常亮**：`ExportDialog` 在 `exporting` 期间为主 Activity 加 `FLAG_KEEP_SCREEN_ON`，结束时清除。
 - **M4A**：直接复制裁剪后的音轨到 `.m4a`。
 - **发布**：API 29+ 通过 `MediaStore` 写入 `Movies/StarVeil` 或 `Music/StarVeil`（`IS_PENDING` 占位，写完清除）；旧系统写入 `externalFilesDir`。
 - **进度与取消**：`onProgress(percent, stage)` 回调（经主线程 `Handler` 更新 UI）；`isCancelled` 轮询时抛出 `ExportCancelled` 并清理临时文件。
 - 命名：`<工程名>_<时间戳>.mp4 / .m4a`。
+
+## 校验与测试
+
+- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，49 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
+- **Android Lint**：`./gradlew lintDebug` 0 error（`windowLightNavigationBar` 标明 `tools:targetApi="27"`；`rememberVideoCover` 不再用 `produceState`）。
+- **构建校验**：`./gradlew assembleDebug` + `aapt dump badging` 核对 `versionCode/versionName`。
 
 ## 线程模型
 
@@ -127,7 +143,8 @@
 
 ## 已知边界
 
-- 预览按需抽帧约 12–15 fps，与导出结果逐帧一致但实时播放不够丝滑（导出走完整逐帧合成）。
+- 预览按需抽帧约 12–15 fps，与导出结果逐帧一致但实时播放不够丝滑（导出走完整逐帧合成）；暂停状态下改场景 / 字幕会复用同一源帧。
+- 「我的预设」只存本机 `filesDir/user_scene_presets.json`，不随 `project.json` 同步到桌面端；内置模型字段未改动，与桌面端保持兼容。
 - 点击采集仅 Android 15+；其余版本 `clicks` 为空，界面会自动隐藏点击列表并给出说明。
 - 导出过程依赖前台 Activity 存活（应用进程被杀会中断导出，临时文件残留在 `cacheDir`）。
 - 横向 / 竖屏旋转：录制以开始录制时的显示尺寸为准；录制中旋转屏幕可能产生尺寸变化，建议锁定方向演示。
