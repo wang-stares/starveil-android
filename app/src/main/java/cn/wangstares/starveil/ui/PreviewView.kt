@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.render.FrameRenderer
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -38,7 +39,7 @@ import kotlinx.coroutines.withContext
  * 预览合成引擎：与导出共用 [FrameRenderer] 的几何规则，按需从源视频抽帧并合成到小尺寸位图。
  * 实时预览采用「抽帧 + 节流」策略（约 12–15 fps），导出时才逐帧精确合成。
  */
-class PreviewEngine(private val videoPath: String) : AutoCloseable {
+class PreviewEngine(private val videoPath: String, private val bgDir: File? = null) : AutoCloseable {
     // 素材缺失或损坏时不崩溃：拿不到 retriever 就只画背景与字幕
     private val retriever: MediaMetadataRetriever? = runCatching {
         MediaMetadataRetriever().apply { setDataSource(videoPath) }
@@ -56,7 +57,7 @@ class PreviewEngine(private val videoPath: String) : AutoCloseable {
     fun render(project: Project, timelineT: Double, width: Int, height: Int): Bitmap? {
         if (closed) return null
         if (renderer == null || cachedProject != project || cachedW != width || cachedH != height) {
-            renderer = FrameRenderer(project, width, height)
+            renderer = FrameRenderer(project, width, height, bgDir)
             cachedProject = project
             if (cachedW != width || cachedH != height || out == null) {
                 out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -114,7 +115,8 @@ class PreviewEngine(private val videoPath: String) : AutoCloseable {
 fun PreviewFrame(project: Project, t: Double, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val videoPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
-    val engine = remember(project.id) { PreviewEngine(videoPath) }
+    val bgDir = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}") }
+    val engine = remember(project.id) { PreviewEngine(videoPath, bgDir) }
     DisposableEffect(engine) { onDispose { engine.close() } }
 
     val tNow by rememberUpdatedState(t)

@@ -1,6 +1,7 @@
 package cn.wangstares.starveil.render
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.BitmapShader
@@ -23,6 +24,7 @@ import cn.wangstares.starveil.core.zoomAt
 import cn.wangstares.starveil.model.ClickEvent
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Scene
+import java.io.File
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -35,7 +37,12 @@ import kotlin.math.sin
  * 离线导出用的逐帧合成器（Android Canvas 软件渲染）。
  * 背景、阴影、圆角裁剪、玻璃描边、点击涟漪、双语字幕的几何与 Windows 端 exporter.rs 对齐。
  */
-class FrameRenderer(private val project: Project, val width: Int, val height: Int) {
+class FrameRenderer(
+    private val project: Project,
+    val width: Int,
+    val height: Int,
+    private val bgDir: File? = null,
+) {
 
     private val scene: Scene = project.scene
     val layout: StageLayout
@@ -66,6 +73,7 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
         srcAspect = sw.toDouble() / sh.toDouble()
         layout = computeLayout(width, height, scene, srcAspect)
         bg = buildBackground(width, height, scene)
+        drawBackgroundImage(Canvas(bg))
         val baseCanvas = Canvas(bg)
         drawShadow(baseCanvas, layout)
         drawFrameBack(baseCanvas, layout)
@@ -73,6 +81,30 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
             RectF(layout.x.toFloat(), layout.y.toFloat(), (layout.x + layout.w).toFloat(), (layout.y + layout.h).toFloat()),
             layout.radius.toFloat(), layout.radius.toFloat(), Path.Direction.CW
         )
+    }
+
+    /** 自定义背景图片：等比铺满画布（cover）并居中裁切，与桌面预览 / 导出规则一致。 */
+    private fun drawBackgroundImage(canvas: Canvas) {
+        val name = scene.bgImage.trim()
+        val dir = bgDir ?: return
+        if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) return
+        val img = runCatching { BitmapFactory.decodeFile(File(dir, name).absolutePath) }.getOrNull() ?: return
+        if (img.width <= 0 || img.height <= 0) {
+            img.recycle()
+            return
+        }
+        val scale = max(width.toFloat() / img.width, height.toFloat() / img.height)
+        val cropW = (width / scale).coerceAtMost(img.width.toFloat())
+        val cropH = (height / scale).coerceAtMost(img.height.toFloat())
+        val sx = (img.width - cropW) / 2f
+        val sy = (img.height - cropH) / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        srcRect.set(sx, sy, sx + cropW, sy + cropH)
+        dstRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        matrix.reset()
+        matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
+        canvas.drawBitmap(img, matrix, paint)
+        img.recycle()
     }
 
     fun render(canvas: Canvas, srcT: Double, timelineT: Double, source: Bitmap?) {

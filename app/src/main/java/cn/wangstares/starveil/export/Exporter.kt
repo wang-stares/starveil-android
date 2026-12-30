@@ -138,7 +138,7 @@ object Exporter {
         val (W, H) = canvasSize(project.scene.ratio, options.height)
         val scene = project.scene
         onProgress(Progress(1, "准备画布与背景"))
-        val renderer = FrameRenderer(project, W, H)
+        val renderer = FrameRenderer(project, W, H, File(context.filesDir, "projects/${project.id}"))
         val outBitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outBitmap)
         val pixels = IntArray(W * H)

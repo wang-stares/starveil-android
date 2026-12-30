@@ -49,6 +49,8 @@ data class Scene(
     val bgFrom: String = "#22397D",
     val bgTo: String = "#080D1F",
     val bgAngle: Double = 160.0,
+    /** 工程目录内的自定义背景图片文件名；空串时使用渐变背景。 */
+    val bgImage: String = "",
     val padding: Double = 3.2,
     val radius: Double = 2.2,
     val shadow: Double = 45.0,

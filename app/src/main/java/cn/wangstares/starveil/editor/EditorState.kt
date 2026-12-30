@@ -217,7 +217,8 @@ class EditorState(val store: ProjectStore, initial: Project) {
     }
 
     fun applyPreset(preset: ScenePreset) {
-        mutate { p -> p.copy(scene = preset.scene) }
+        // 预设只切换风格，不覆盖当前工程已选的背景图片
+        mutate { p -> p.copy(scene = preset.scene.copy(bgImage = p.scene.bgImage)) }
     }
 
     fun updateZoom(block: (ZoomStyle) -> ZoomStyle) {

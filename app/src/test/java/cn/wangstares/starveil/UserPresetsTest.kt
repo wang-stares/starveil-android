@@ -27,7 +27,8 @@ class UserPresetsTest {
     }
 
     @Test fun makePreset_trimsAndLimitsLength() {
-        val p = UserPresets.makePreset("   星幕风格   ", Scene(), emptyList())
+        val p = UserPresets.makePreset("   星幕风格   ", Scene(bgImage = "background.jpg"), emptyList())
+        assertEquals("", p.scene.bgImage)
         assertEquals("星幕风格", p.name)
         assertTrue(p.id.startsWith("upre_"))
         assertEquals("我的画布", p.blurb)

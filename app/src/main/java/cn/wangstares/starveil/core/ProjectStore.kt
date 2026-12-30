@@ -1,6 +1,7 @@
 package cn.wangstares.starveil.core
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -59,6 +60,45 @@ class ProjectStore(context: Context) {
     fun delete(id: String) {
         val dir = dirOf(id)
         if (dir.canonicalPath.startsWith(root.canonicalPath)) dir.deleteRecursively()
+    }
+
+    /** 把用户选择的 JPG / PNG 背景图片复制到工程目录，返回保存时用的相对文件名。 */
+    fun importBackgroundImage(projectId: String, uri: Uri): String {
+        val dir = dirOf(projectId)
+        if (!dir.isDirectory) throw IllegalStateException("工程不存在")
+        val resolver = appContext.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+        } ?: ""
+        val mime = resolver.getType(uri) ?: ""
+        val ext = when {
+            mime.contains("png", true) || name.endsWith(".png", true) -> "png"
+            mime.contains("jpeg", true) || mime.contains("jpg", true) || name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "jpg"
+            else -> throw IllegalStateException("背景图片仅支持 JPG / PNG")
+        }
+        val tmp = File(dir, "background.tmp")
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output, 1 shl 18) }
+            } ?: throw IllegalStateException("无法读取所选图片")
+            // 先校验能被系统解码，避免把损坏文件写进工程
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tmp.absolutePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) throw IllegalStateException("无法识别该图片，请换一张 JPG / PNG")
+            for (old in listOf("background.png", "background.jpg")) {
+                File(dir, old).delete()
+            }
+            val fileName = "background.$ext"
+            val dst = File(dir, fileName)
+            if (tmp.renameTo(dst)) return fileName
+            tmp.copyTo(dst, overwrite = true)
+            tmp.delete()
+            return fileName
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
     }
 
     /** 把用户通过系统文件选择器选中的视频复制进工程目录，并生成工程。 */

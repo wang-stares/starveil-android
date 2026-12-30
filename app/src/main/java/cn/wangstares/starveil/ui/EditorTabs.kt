@@ -1,5 +1,7 @@
 package cn.wangstares.starveil.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.core.UserPresets
 import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.editor.EditorState
@@ -610,6 +613,17 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
     var userPresets by remember { mutableStateOf(UserPresets.load(ctx)) }
     var savePresetOpen by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<String?>(null) } // "from" / "to"
+    val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching { ProjectStore(ctx).importBackgroundImage(state.project.id, uri) }
+                .onSuccess { file ->
+                    state.updateScene { it.copy(bgImage = file) }
+                    toast("已更换背景图片，自动铺满画布")
+                }
+                .onFailure { toast(it.message ?: "导入背景图片失败") }
+        }
+    }
+    val sceneKey = scene.copy(bgImage = "")
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("画幅比例")
@@ -665,7 +679,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
         ScenePresets.all.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { preset ->
-                    PresetTile(preset, active = preset.scene == scene, onClick = {
+                    PresetTile(preset, active = preset.scene.copy(bgImage = "") == sceneKey, onClick = {
                         state.applyPreset(preset)
                         toast("已套用「${preset.name}」")
                     }, modifier = Modifier.weight(1f))
@@ -685,7 +699,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { preset ->
                         PresetTile(
-                            preset, active = preset.scene == scene,
+                            preset, active = preset.scene.copy(bgImage = "") == sceneKey,
                             onClick = {
                                 state.applyPreset(preset)
                                 toast("已套用「${preset.name}」")
@@ -711,7 +725,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 val active = scene.bgFrom.equals(bg.from, ignoreCase = true) && scene.bgTo.equals(bg.to, ignoreCase = true)
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable {
-                        state.updateScene { it.copy(bgName = bg.name, bgFrom = bg.from, bgTo = bg.to, bgAngle = bg.angle) }
+                        state.updateScene { it.copy(bgName = bg.name, bgFrom = bg.from, bgTo = bg.to, bgAngle = bg.angle, bgImage = "") }
                     }.padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -739,6 +753,24 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 SmallChip("取色器") { pickerTarget = "to" }
             }
             ColorDots(END_COLORS, scene.bgTo) { hex -> state.updateScene { it.copy(bgTo = hex, bgName = "自定义渐变") } }
+        }
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("背景图片", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (scene.bgImage.isBlank()) "可选：JPG / PNG，自动铺满画布并居中裁切"
+                        else "已使用自定义图片，自动铺满画布；点上方渐变色可切回",
+                        color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp, end = 8.dp),
+                    )
+                }
+                if (scene.bgImage.isNotBlank()) {
+                    SmallChip("清除") { state.updateScene { it.copy(bgImage = "") } }
+                    Spacer(Modifier.width(6.dp))
+                }
+                SmallChip(if (scene.bgImage.isBlank()) "选择图片" else "更换图片") { bgLauncher.launch("image/*") }
+            }
         }
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
             LabeledSlider("留白（内边距）", fmt1(scene.padding) + "%", scene.padding.toFloat(), 0f..10f, { v ->
