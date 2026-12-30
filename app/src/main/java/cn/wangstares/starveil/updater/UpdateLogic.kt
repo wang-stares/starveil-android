@@ -12,18 +12,25 @@ import kotlin.math.roundToInt
 const val UPDATE_API_URL = "https://api.github.com/repos/wang-stares/starveil-android/releases/latest"
 const val UPDATE_RELEASE_DOWNLOAD_PREFIX =
     "https://github.com/wang-stares/starveil-android/releases/download/"
-const val UPDATE_PROBE_BYTES = 256 * 1024
 const val UPDATE_REPO_URL = "https://github.com/wang-stares/starveil-android"
+const val UPDATE_CHUNK_BYTES = 1024 * 1024
 
-/** 内置下载源：GitHub 官方直连 + 公开加速镜像；下载前并发测速，从最快且可用的源下载。 */
+/** 检查更新接口的备用前缀：直连失败时通过加速线路读取同一份 GitHub Release JSON。 */
+val UPDATE_API_FALLBACK_PREFIXES: List<String> = listOf(
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+)
+
+fun updateApiUrls(): List<String> = listOf(UPDATE_API_URL) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_API_URL }
+
+/** 内置下载源：GitHub 官方直连 + 经过校验的公开加速线路，按顺序自动尝试并支持断点续传。 */
 data class MirrorSpec(val id: String, val label: String, val prefix: String)
 
 val UPDATE_MIRRORS: List<MirrorSpec> = listOf(
     MirrorSpec("github-direct", "GitHub 官方直连", ""),
-    MirrorSpec("ghproxy-net", "ghproxy.net 镜像", "https://ghproxy.net/"),
-    MirrorSpec("gh-proxy-com", "gh-proxy.com 镜像", "https://gh-proxy.com/"),
-    MirrorSpec("gh-proxy-org", "gh-proxy.org 镜像", "https://gh-proxy.org/"),
-    MirrorSpec("ghproxy-cfd", "ghproxy.cfd 镜像", "https://ghproxy.cfd/"),
+    MirrorSpec("gh-proxy-com", "gh-proxy.com 加速", "https://gh-proxy.com/"),
+    MirrorSpec("gh-proxy-org", "gh-proxy.org 加速", "https://gh-proxy.org/"),
+    MirrorSpec("ghproxy-net", "ghproxy.net 加速", "https://ghproxy.net/"),
 )
 
 @Serializable
@@ -58,16 +65,6 @@ data class ReleaseInfo(
     val releaseUrl: String,
     val asset: UpdateAsset?,
     val sources: List<UpdateSource>,
-)
-
-data class SourceProbe(
-    val id: String,
-    val label: String,
-    val url: String,
-    val ok: Boolean,
-    val latencyMs: Long,
-    val speedBps: Long,
-    val error: String? = null,
 )
 
 data class SemVer(val major: Int, val minor: Int, val patch: Int, val pre: String?)
@@ -250,11 +247,23 @@ fun formatReleaseDate(iso: String): String {
     return "${y}年${m.toIntOrNull() ?: m}月${d.toIntOrNull() ?: d}日"
 }
 
-fun rankProbes(probes: List<SourceProbe>): List<SourceProbe> =
-    probes.sortedWith(compareByDescending<SourceProbe> { it.ok }.thenByDescending { it.speedBps })
+data class ContentRange(val start: Long, val end: Long, val total: Long?)
 
-/** 返回测速成功且按速度从高到低排序的下载源。 */
-fun pickRankedSources(sources: List<UpdateSource>, probes: List<SourceProbe>): List<UpdateSource> {
-    val ok = probes.filter { it.ok }.associateBy { it.id }
-    return sources.filter { ok.containsKey(it.id) }.sortedByDescending { ok[it.id]?.speedBps ?: 0L }
+/** 解析 HTTP Content-Range 响应头，例如 `bytes 0-1048575/55694430`。 */
+fun parseContentRange(header: String?): ContentRange? {
+    val raw = header?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    val match = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE).matchEntire(raw) ?: return null
+    val start = match.groupValues[1].toLongOrNull() ?: return null
+    val end = match.groupValues[2].toLongOrNull() ?: return null
+    val total = match.groupValues[3].takeIf { it != "*" }?.toLongOrNull()
+    if (start < 0 || end < start) return null
+    if (total != null && end >= total) return null
+    return ContentRange(start, end, total)
+}
+
+/** 加速线路被劫持或失效时常返回 HTML 页面，绝不能把它当成安装包写入。 */
+fun isHtmlContentType(contentType: String?): Boolean {
+    val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
+    return ct.contains("text/html") || ct.contains("application/xhtml")
 }

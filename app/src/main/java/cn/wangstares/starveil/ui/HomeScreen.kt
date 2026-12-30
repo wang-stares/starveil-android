@@ -58,6 +58,7 @@ import cn.wangstares.starveil.StarVeilApplication
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.updater.UpdateManager
+import cn.wangstares.starveil.updater.UpdatePhase
 import cn.wangstares.starveil.ui.components.BrandMark
 import cn.wangstares.starveil.ui.components.BrandWordmark
 import cn.wangstares.starveil.ui.components.GhostButton
@@ -382,14 +383,21 @@ fun HomeScreen(
                                         "当前 v${BuildConfig.VERSION_NAME}" + when {
                                             updateState.readyVersion != null -> " · v${updateState.readyVersion} 已下载，可安装"
                                             updateState.info?.available == true -> " · 发现新版本 v${updateState.info?.latestVersion}"
-                                            else -> " · 支持自动 / 手动检查与多源下载"
+                                            else -> " · 支持自动 / 手动检查与断点续传"
                                         },
                                         color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
-                                SmallChip(if (hasUpdate) "查看更新" else "检查更新") {
+                                SmallChip(
+                                    if (updateState.readyVersion != null) "立即安装"
+                                    else if (hasUpdate) "查看更新" else "检查更新"
+                                ) {
                                     showMore = false
-                                    updates.openDialog()
+                                    if (updateState.phase == UpdatePhase.READY) {
+                                        updates.install(context)
+                                    } else {
+                                        updates.openDialog()
+                                    }
                                 }
                             }
                         }

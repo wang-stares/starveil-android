@@ -1,9 +1,7 @@
 package cn.wangstares.starveil
 
 import cn.wangstares.starveil.updater.GhAsset
-import cn.wangstares.starveil.updater.SourceProbe
 import cn.wangstares.starveil.updater.UPDATE_MIRRORS
-import cn.wangstares.starveil.updater.UpdateSource
 import cn.wangstares.starveil.updater.buildSources
 import cn.wangstares.starveil.updater.cleanReleaseNotes
 import cn.wangstares.starveil.updater.compareVersions
@@ -11,15 +9,16 @@ import cn.wangstares.starveil.updater.formatBytes
 import cn.wangstares.starveil.updater.formatReleaseDate
 import cn.wangstares.starveil.updater.formatSpeed
 import cn.wangstares.starveil.updater.isAllowedSourceUrl
+import cn.wangstares.starveil.updater.isHtmlContentType
 import cn.wangstares.starveil.updater.isNewerVersion
 import cn.wangstares.starveil.updater.normalizeVersion
+import cn.wangstares.starveil.updater.parseContentRange
 import cn.wangstares.starveil.updater.parseDigest
 import cn.wangstares.starveil.updater.parseReleaseJson
 import cn.wangstares.starveil.updater.parseSemVer
 import cn.wangstares.starveil.updater.pickApkAsset
-import cn.wangstares.starveil.updater.pickRankedSources
 import cn.wangstares.starveil.updater.progressPercent
-import cn.wangstares.starveil.updater.rankProbes
+import cn.wangstares.starveil.updater.updateApiUrls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -71,7 +70,8 @@ class UpdateLogicTest {
         assertEquals(UPDATE_MIRRORS.size, info.sources.size)
         assertEquals("GitHub 官方直连", info.sources[0].label)
         assertEquals(asset.url, info.sources[0].url)
-        assertTrue(info.sources[1].url.startsWith("https://ghproxy.net/https://github.com/"))
+        assertTrue(info.sources[1].url.startsWith("https://gh-proxy.com/https://github.com/"))
+        assertTrue(info.sources.none { it.url.contains("ghproxy.cfd") })
         assertTrue(info.sources.all { isAllowedSourceUrl(it.url) })
 
         val same = parseReleaseJson(sample, "0.5.0")
@@ -143,20 +143,34 @@ class UpdateLogicTest {
     }
 
     @Test
-    fun ranksProbesAndSources() {
-        val probes = listOf(
-            SourceProbe("a", "A", "https://a", true, 100, 100),
-            SourceProbe("b", "B", "https://b", false, 0, 9999, "HTTP 500"),
-            SourceProbe("c", "C", "https://c", true, 50, 900),
-        )
-        assertEquals(listOf("c", "a", "b"), rankProbes(probes).map { it.id })
-        val sources = listOf(
-            UpdateSource("a", "A", "https://a"),
-            UpdateSource("b", "B", "https://b"),
-            UpdateSource("c", "C", "https://c"),
-        )
-        assertEquals(listOf("c", "a"), pickRankedSources(sources, probes).map { it.id })
-        assertEquals(emptyList<String>(), pickRankedSources(sources, emptyList()).map { it.id })
+    fun validatesFallbackApiAndMirrorSafety() {
+        val urls = updateApiUrls()
+        assertEquals(3, urls.size)
+        assertTrue(urls[0].startsWith("https://api.github.com/"))
+        assertTrue(urls[1].startsWith("https://gh-proxy.com/https://api.github.com/"))
+        assertTrue(urls[2].startsWith("https://gh-proxy.org/https://api.github.com/"))
+        assertTrue(UPDATE_MIRRORS.none { it.prefix.contains("ghproxy.cfd") })
         assertEquals(UPDATE_MIRRORS.size, buildSources("https://github.com/x/y.apk").size)
+        assertFalse(isAllowedSourceUrl("https://ghproxy.cfd/https://github.com/wang-stares/starveil-android/releases/download/v0.11.0/starveil-android-debug.apk"))
     }
+
+    @Test
+    fun parsesContentRangeAndRejectsHtml() {
+        val range = parseContentRange("bytes 1048576-2097151/55694430")
+        assertNotNull(range)
+        assertEquals(1048576L, range!!.start)
+        assertEquals(2097151L, range.end)
+        assertEquals(55694430L, range.total)
+        assertNull(parseContentRange("bytes 0-100/*")?.total)
+        assertNull(parseContentRange("bytes 100-50/1000"))
+        assertNull(parseContentRange("bytes 0-1000/1000"))
+        assertNull(parseContentRange("garbage"))
+        assertNull(parseContentRange(null))
+        assertTrue(isHtmlContentType("text/html; charset=utf-8"))
+        assertTrue(isHtmlContentType("application/xhtml+xml"))
+        assertFalse(isHtmlContentType("application/vnd.android.package-archive"))
+        assertFalse(isHtmlContentType("application/octet-stream"))
+        assertFalse(isHtmlContentType(null))
+    }
+
 }
