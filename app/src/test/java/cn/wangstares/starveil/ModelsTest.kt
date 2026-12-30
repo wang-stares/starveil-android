@@ -65,6 +65,7 @@ class ModelsTest {
         assertEquals(Scene(), p.scene)
         assertEquals(ZoomStyle(), p.zoom)
         assertTrue(p.captions.isEmpty())
+        assertEquals(false, p.audioMute)
     }
 
     @Test fun scene_defaults_matchDesign() {
@@ -78,6 +79,10 @@ class ModelsTest {
         assertEquals(45.0, s.shadow, 0.0)
         assertEquals(88.5, s.captionBottom, 0.0)
         assertEquals("#FFFFFF", s.captionColor)
+        assertEquals("none", s.frame)
+        assertEquals(0.0, s.vignette, 0.0)
+        assertEquals(0.0, s.grain, 0.0)
+        assertEquals(0.0, s.spotlight, 0.0)
         assertTrue(s.showClicks)
     }
 
@@ -93,18 +98,19 @@ class ModelsTest {
     @Test fun exportOptions_defaults() {
         val o = ExportOptions()
         assertEquals("mp4", o.format)
+        assertEquals("h264", o.codec)
         assertEquals(30, o.fps)
         assertEquals(1080, o.height)
         assertEquals(20, o.quality)
     }
 
     @Test fun builtInPresets_areWellFormed() {
-        assertEquals(6, ScenePresets.all.size)
+        assertEquals(9, ScenePresets.all.size)
         assertEquals(ScenePresets.all.size, ScenePresets.all.map { it.id }.distinct().size)
         assertEquals(ScenePresets.all.size, ScenePresets.all.map { it.name }.distinct().size)
         for (p in ScenePresets.all) {
             assertTrue(p.name.isNotBlank())
-            assertTrue(p.scene.ratio in setOf("16:9", "9:16", "1:1", "4:3", "21:9"))
+            assertTrue(p.scene.ratio in setOf("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "2.39:1", "1:2.39"))
             assertNotNull(p.scene.bgFrom)
             assertTrue(p.scene.bgFrom.startsWith("#") && p.scene.bgFrom.length == 7)
             assertTrue(p.scene.bgTo.startsWith("#") && p.scene.bgTo.length == 7)

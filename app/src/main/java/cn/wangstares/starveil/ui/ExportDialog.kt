@@ -69,6 +69,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
     val handler = remember { Handler(Looper.getMainLooper()) }
 
     var format by remember { mutableStateOf("mp4") }
+    var codec by remember { mutableStateOf("h264") }
     var height by remember { mutableStateOf(1080) }
     var fps by remember { mutableStateOf(fpsFromAsset(project.asset.fps)) }
     var quality by remember { mutableStateOf(20) }
@@ -88,6 +89,10 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
 
     fun startExport() {
         if (exporting) return
+        if (format == "m4a" && project.audioMute) {
+            error = "工程已静音原声，请先在画布面板关闭「静音原声」再导出 M4A"
+            return
+        }
         cancelFlag.set(false)
         exporting = true
         error = null
@@ -99,7 +104,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                     context = ctx.applicationContext,
                     store = store,
                     project = project,
-                    options = ExportOptions(format = format, fps = fps, height = height, quality = quality),
+                    options = ExportOptions(format = format, codec = codec, fps = fps, height = height, quality = quality),
                     onProgress = { p -> handler.post { if (exporting) progress = p } },
                     isCancelled = { cancelFlag.get() },
                 )
@@ -178,6 +183,19 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                                 },
                                 color = StarColors.TextMuted, fontSize = 12.sp,
                             )
+                            if (!res.displayName.endsWith(".m4a")) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "视频编码 ${if (res.usedCodec == "hevc") "H.265 (HEVC)" else "H.264"}",
+                                    color = StarColors.Violet300, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                )
+                                if (res.codecFallback) {
+                                    Text(
+                                        "此设备没有可用的 HEVC 编码器，已自动改用 H.264 导出。",
+                                        color = StarColors.Amber, fontSize = 11.sp, lineHeight = 16.sp,
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(20.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -232,6 +250,20 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                             Spacer(Modifier.height(16.dp))
                             FpsPicker(fps = fps, onChange = { fps = it }, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(16.dp))
+                            SectionLabel("视频编码")
+                            Spacer(Modifier.height(8.dp))
+                            Segmented(
+                                listOf("h264" to "H.264 通用", "hevc" to "HEVC 更小"),
+                                codec,
+                                { codec = it },
+                                Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "HEVC（H.265）体积更小；旧设备或没有 HEVC 编码器时会自动回退到 H.264。",
+                                color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                            )
+                            Spacer(Modifier.height(16.dp))
                             SectionLabel("画质")
                             Spacer(Modifier.height(8.dp))
                             Segmented(listOf("16" to "原画", "20" to "精致", "23" to "标准", "26" to "轻量"), quality.toString(), { quality = it.toInt() }, Modifier.fillMaxWidth())
@@ -243,8 +275,13 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                         ) {
                             if (format == "mp4") {
                                 val (cw, ch) = canvasSize(project.scene.ratio, height)
-                                val audio = if (project.asset.hasAudio) " · AAC 原声" else " · 无音轨"
-                                Text("输出画幅 $cw×$ch · $fps fps$audio", color = StarColors.Violet300, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                val audio = when {
+                                    project.audioMute && project.asset.hasAudio -> " · 原声已静音"
+                                    project.asset.hasAudio -> " · AAC 原声"
+                                    else -> " · 无音轨"
+                                }
+                                val codecName = if (codec == "hevc") " · HEVC" else " · H.264"
+                                Text("输出画幅 $cw×$ch · $fps fps$codecName$audio", color = StarColors.Violet300, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.height(5.dp))
                                 Text(
                                     "画布比例 ${project.scene.ratio}、场景与字幕样式沿用当前工程。长视频或高分辨率导出耗时较久。",
@@ -254,8 +291,13 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                                 Text("仅导出声音轨（AAC）", color = StarColors.Violet300, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    if (project.asset.hasAudio) "保留原声与讲解，按剪辑片段裁切，可直接作为播客或配乐素材。" else "这个工程录制时没有开启麦克风，原视频也没有音轨，无法导出 M4A。",
-                                    color = if (project.asset.hasAudio) StarColors.TextMuted else StarColors.Amber, fontSize = 11.5.sp, lineHeight = 17.sp,
+                                    when {
+                                        project.audioMute -> "当前工程已开启「静音原声」，无法导出 M4A。请到画布面板关闭静音后再试。"
+                                        project.asset.hasAudio -> "保留原声与讲解，按剪辑片段裁切，可直接作为播客或配乐素材。"
+                                        else -> "这个工程录制时没有开启麦克风，原视频也没有音轨，无法导出 M4A。"
+                                    },
+                                    color = if (project.asset.hasAudio && !project.audioMute) StarColors.TextMuted else StarColors.Amber,
+                                    fontSize = 11.5.sp, lineHeight = 17.sp,
                                 )
                             }
                         }
@@ -266,7 +308,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                         }
 
                         Spacer(Modifier.height(18.dp))
-                        val canExport = !(format == "m4a" && !project.asset.hasAudio)
+                        val canExport = !(format == "m4a" && (!project.asset.hasAudio || project.audioMute))
                         GradientButton(
                             text = if (format == "m4a") "导出 M4A 音频" else "开始导出",
                             onClick = { startExport() },

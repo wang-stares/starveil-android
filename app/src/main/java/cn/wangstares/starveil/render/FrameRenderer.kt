@@ -3,10 +3,13 @@ package cn.wangstares.starveil.render
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import cn.wangstares.starveil.core.StageLayout
 import cn.wangstares.starveil.core.VisibleRect
@@ -14,8 +17,10 @@ import cn.wangstares.starveil.core.clamp
 import cn.wangstares.starveil.core.computeLayout
 import cn.wangstares.starveil.core.hexRgb
 import cn.wangstares.starveil.core.smoothstep
+import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.core.visibleRect
 import cn.wangstares.starveil.core.zoomAt
+import cn.wangstares.starveil.model.ClickEvent
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Scene
 import kotlin.math.cos
@@ -45,6 +50,10 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
+    private val noisePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var noiseTile: Bitmap? = null
+    private val noiseMatrix = Matrix()
+    private val noiseTileSize = max(width, height).coerceIn(512, 1920)
     private val clipPath = Path()
     private val srcRect = RectF()
     private val dstRect = RectF()
@@ -57,6 +66,9 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
         srcAspect = sw.toDouble() / sh.toDouble()
         layout = computeLayout(width, height, scene, srcAspect)
         bg = buildBackground(width, height, scene)
+        val baseCanvas = Canvas(bg)
+        drawShadow(baseCanvas, layout)
+        drawFrameBack(baseCanvas, layout)
         clipPath.addRoundRect(
             RectF(layout.x.toFloat(), layout.y.toFloat(), (layout.x + layout.w).toFloat(), (layout.y + layout.h).toFloat()),
             layout.radius.toFloat(), layout.radius.toFloat(), Path.Direction.CW
@@ -66,9 +78,8 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
     fun render(canvas: Canvas, srcT: Double, timelineT: Double, source: Bitmap?) {
         canvas.drawBitmap(bg, 0f, 0f, null)
         val l = layout
-        drawShadow(canvas, l)
 
-        val sample = zoomAt(srcT, project.clicks, project.zoom)
+        val sample = zoomAt(srcT, project.clicks, project.zoom, timelineT, timelineDuration(project))
         val vis = visibleRect(sample)
 
         // 画面内容：从源帧按 visibleRect 裁剪并缩放到内容框
@@ -84,6 +95,7 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
             dstRect.set(l.x.toFloat(), l.y.toFloat(), (l.x + l.w).toFloat(), (l.y + l.h).toFloat())
             matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
             canvas.drawBitmap(source, matrix, contentPaint)
+            drawContentEffects(canvas, srcT, vis, l)
             canvas.restore()
         }
 
@@ -103,6 +115,244 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
 
         // 字幕
         drawCaptions(canvas, timelineT)
+        // 手机灵动岛与 Home 指示条画在最上层
+        drawFrameFront(canvas, l)
+    }
+
+    /* ------------------------------ 镜头质感 ------------------------------ */
+
+    private fun drawContentEffects(canvas: Canvas, srcT: Double, vis: VisibleRect, l: StageLayout) {
+        val x = l.x.toFloat()
+        val y = l.y.toFloat()
+        val w = l.w.toFloat()
+        val h = l.h.toFloat()
+
+        if (scene.vignette > 0.5) {
+            val maxA = (scene.vignette / 100.0 * 0.72 * 255.0).roundToInt().coerceIn(0, 255)
+            val rMax = (0.5 * hypot(w.toDouble(), h.toDouble())).toFloat().coerceAtLeast(1f)
+            val cx = x + w / 2f
+            val cy = y + h / 2f
+            shapePaint.shader = RadialGradient(
+                cx, cy, rMax,
+                intArrayOf(
+                    0,
+                    0,
+                    Color.argb((maxA * 0.347).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                    Color.argb((maxA * 0.80).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                    Color.argb(maxA, 0, 0, 0),
+                    Color.argb(maxA, 0, 0, 0),
+                ),
+                floatArrayOf(0f, 0.247f, 0.5f, 0.7f, 0.885f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            shapePaint.style = Paint.Style.FILL
+            shapePaint.alpha = 255
+            canvas.drawRect(x, y, x + w, y + h, shapePaint)
+            shapePaint.shader = null
+        }
+
+        if (scene.spotlight > 0.5) {
+            val spot = activeSpotlight(srcT, vis)
+            if (spot != null) {
+                val (nx, ny, fade) = spot
+                val strength = scene.spotlight / 100.0 * 0.68 * fade
+                val cx = x + nx * w
+                val cy = y + ny * h
+                val radius = min(w, h) * 0.34f
+                shapePaint.shader = RadialGradient(
+                    cx, cy, radius * 2.05f,
+                    intArrayOf(
+                        0,
+                        0,
+                        Color.argb((strength * 0.5 * 255).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                        Color.argb((strength * 255).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                        Color.argb((strength * 255).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                    ),
+                    floatArrayOf(0f, 0.488f, 0.732f, 0.976f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                shapePaint.style = Paint.Style.FILL
+                shapePaint.alpha = 255
+                canvas.drawRect(x, y, x + w, y + h, shapePaint)
+                shapePaint.shader = null
+            }
+        }
+
+        if (scene.grain > 0.5) {
+            val tile = ensureNoiseTile() ?: return
+            val shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            val ox = (kotlin.math.floor(srcT * 1000.0).toLong() % noiseTileSize.toLong()).toFloat()
+            noiseMatrix.reset()
+            noiseMatrix.setTranslate(ox, 0f)
+            shader.setLocalMatrix(noiseMatrix)
+            noisePaint.shader = shader
+            noisePaint.alpha = (scene.grain / 100.0 * 24.0).roundToInt().coerceIn(0, 255)
+            canvas.drawRect(x, y, x + w, y + h, noisePaint)
+            noisePaint.shader = null
+        }
+    }
+
+    private fun ensureNoiseTile(): Bitmap? {
+        noiseTile?.let { return it }
+        val size = noiseTileSize
+        val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(size * size)
+        val rnd = java.util.Random(20261230L)
+        for (i in pixels.indices) {
+            val white = rnd.nextBoolean()
+            pixels[i] = if (white) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        }
+        tile.setPixels(pixels, 0, size, 0, 0, size, size)
+        noiseTile = tile
+        return tile
+    }
+
+    private data class Spot(val nx: Float, val ny: Float, val fade: Double)
+
+    private fun activeSpotlight(srcT: Double, vis: VisibleRect): Spot? {
+        var best: ClickEvent? = null
+        var bestDt = 0.0
+        for (c in project.clicks) {
+            if (!c.enabled) continue
+            val dt = srcT - c.t
+            if (dt < 0.0 || dt > 1.2) continue
+            if (best == null || c.t > best.t) {
+                best = c
+                bestDt = dt
+            }
+        }
+        val c = best ?: return null
+        val fade = smoothstep(0.0, 0.12, bestDt) * (1.0 - smoothstep(0.75, 1.2, bestDt))
+        if (fade <= 0.002) return null
+        val nx = ((c.x - vis.x) / max(1e-4, vis.w)).toFloat()
+        val ny = ((c.y - vis.y) / max(1e-4, vis.h)).toFloat()
+        if (nx < -0.25f || nx > 1.25f || ny < -0.25f || ny > 1.25f) return null
+        return Spot(nx, ny, fade)
+    }
+
+    /* ------------------------------ 场景外框 ------------------------------ */
+
+    private fun parseColor(hex: String): Int = runCatching { Color.parseColor(hex) }.getOrDefault(Color.BLACK)
+
+    private fun drawFrameBack(canvas: Canvas, l: StageLayout) {
+        val f = l.frame
+        if (f == "none") return
+        val o = l.outer
+        val left = o.x.toFloat()
+        val top = o.y.toFloat()
+        val right = (o.x + o.w).toFloat()
+        val bottom = (o.y + o.h).toFloat()
+        val rad = l.outerRadius.toFloat()
+        val body = parseColor(
+            when (f) {
+                "window-light" -> "#F2F4F9"
+                "window-dark" -> "#1D202B"
+                "browser-light" -> "#E9EDF5"
+                "browser-dark" -> "#202431"
+                else -> "#111318"
+            }
+        )
+        shapePaint.shader = null
+        shapePaint.style = Paint.Style.FILL
+        shapePaint.alpha = 255
+        shapePaint.color = body
+        canvas.drawRoundRect(left, top, right, bottom, rad, rad, shapePaint)
+
+        if (f == "phone" || f == "tablet") {
+            shapePaint.style = Paint.Style.STROKE
+            shapePaint.strokeWidth = max(1f, l.minSide.toFloat() * 0.002f)
+            shapePaint.color = Color.argb(36, 255, 255, 255)
+            canvas.drawRoundRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, rad, rad, shapePaint)
+        }
+
+        val bar = l.barHeight.toFloat()
+        if (bar > 0f) {
+            val cy = top + bar * 0.5f
+            val dr = max(2f, l.minSide.toFloat() * 0.0062f)
+            val gap = max(dr * 2.6f, l.minSide.toFloat() * 0.018f)
+            val startX = left + bar * 0.62f + dr
+            val dots = intArrayOf(0xFFFF5F57.toInt(), 0xFFFEBC2E.toInt(), 0xFF28C840.toInt())
+            val ringW = max(0.6f, l.minSide.toFloat() * 0.0007f)
+            shapePaint.style = Paint.Style.FILL
+            for (i in dots.indices) {
+                val cx = startX + i * gap
+                shapePaint.color = Color.argb(41, 0, 0, 0)
+                canvas.drawCircle(cx, cy, dr + ringW, shapePaint)
+                shapePaint.color = dots[i]
+                canvas.drawCircle(cx, cy, dr, shapePaint)
+            }
+            if (f.startsWith("browser")) {
+                val light = f == "browser-light"
+                val ax = left + o.w.toFloat() * 0.2f
+                val aw = o.w.toFloat() * 0.6f
+                val ah = bar * 0.56f
+                val ay = top + bar * 0.22f
+                shapePaint.style = Paint.Style.FILL
+                shapePaint.color = if (light) Color.WHITE else Color.parseColor("#141722")
+                canvas.drawRoundRect(ax, ay, ax + aw, ay + ah, ah * 0.5f, ah * 0.5f, shapePaint)
+                shapePaint.style = Paint.Style.STROKE
+                shapePaint.strokeWidth = max(1f, l.minSide.toFloat() * 0.001f)
+                shapePaint.color = if (light) Color.argb(26, 20, 30, 50) else Color.argb(20, 255, 255, 255)
+                canvas.drawRoundRect(ax, ay, ax + aw, ay + ah, ah * 0.5f, ah * 0.5f, shapePaint)
+                shapePaint.style = Paint.Style.FILL
+                shapePaint.color = if (light) parseColor("#A6B2C6") else parseColor("#5B667A")
+                canvas.drawCircle(ax + ah * 0.58f, ay + ah * 0.5f, ah * 0.13f, shapePaint)
+            }
+        }
+        if (f == "tablet") {
+            val portrait = l.w <= l.h
+            val cx = if (portrait) (l.x + l.w / 2.0).toFloat() else (l.x - l.bezel / 2.0).toFloat()
+            val cy = if (portrait) (l.y - l.bezel / 2.0).toFloat() else (l.y + l.h / 2.0).toFloat()
+            val cr = max(1.5f, l.bezel.toFloat() * 0.3f)
+            shapePaint.style = Paint.Style.FILL
+            shapePaint.color = Color.parseColor("#262B38")
+            canvas.drawCircle(cx, cy, cr, shapePaint)
+            shapePaint.color = Color.parseColor("#0C1220")
+            canvas.drawCircle(cx, cy, cr * 0.45f, shapePaint)
+        }
+        shapePaint.alpha = 255
+        shapePaint.shader = null
+        shapePaint.style = Paint.Style.FILL
+    }
+
+    private fun drawFrameFront(canvas: Canvas, l: StageLayout) {
+        if (l.frame != "phone") return
+        val cxf = l.x.toFloat()
+        val cyf = l.y.toFloat()
+        val cwf = l.w.toFloat()
+        val chf = l.h.toFloat()
+        val portrait = l.w <= l.h
+        val margin = min(cwf, chf) * 0.02f
+        val px: Float
+        val py: Float
+        val pw: Float
+        val ph: Float
+        if (portrait) {
+            pw = cwf * 0.25f
+            ph = max(6f, min(cwf * 0.07f, chf * 0.045f))
+            px = cxf + (cwf - pw) / 2f
+            py = cyf + margin
+        } else {
+            ph = chf * 0.25f
+            pw = max(6f, min(chf * 0.07f, cwf * 0.045f))
+            px = cxf + margin
+            py = cyf + (chf - ph) / 2f
+        }
+        shapePaint.shader = null
+        shapePaint.style = Paint.Style.FILL
+        shapePaint.alpha = 255
+        shapePaint.color = Color.parseColor("#050608")
+        val pr = min(pw, ph) / 2f
+        canvas.drawRoundRect(px, py, px + pw, py + ph, pr, pr, shapePaint)
+        val m = min(pw, ph)
+        shapePaint.color = Color.argb(128, 54, 72, 110)
+        canvas.drawCircle(px + pw - m * 0.62f, py + ph * 0.5f, m * 0.16f, shapePaint)
+        val hh = max(2f, min(cwf, chf) * 0.005f)
+        val hw = min(cwf * 0.34f, cwf - margin * 2f)
+        val hx = cxf + (cwf - hw) / 2f
+        val hy = cyf + chf - margin - hh
+        shapePaint.color = Color.argb(158, 255, 255, 255)
+        canvas.drawRoundRect(hx, hy, hx + hw, hy + hh, hh * 0.5f, hh * 0.5f, shapePaint)
     }
 
     /* ------------------------------ 阴影 ------------------------------ */
@@ -125,9 +375,10 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
         for (k in n downTo 1) {
             val e = ext * (k - 1).toDouble() / n.toDouble()
             shapePaint.color = Color.argb((alphas[k - 1] * 255).roundToInt().coerceIn(0, 255), 2, 1, 8)
+            val o = l.outer
             canvas.drawRoundRect(
-                (l.x - e).toFloat(), (l.y + dy - e).toFloat(), (l.x + l.w + e).toFloat(), (l.y + l.h + dy + e).toFloat(),
-                (l.radius + e).toFloat(), (l.radius + e).toFloat(), shapePaint
+                (o.x - e).toFloat(), (o.y + dy - e).toFloat(), (o.x + o.w + e).toFloat(), (o.y + o.h + dy + e).toFloat(),
+                (l.outerRadius + e).toFloat(), (l.outerRadius + e).toFloat(), shapePaint
             )
         }
     }

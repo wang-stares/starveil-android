@@ -370,8 +370,12 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                         focusMode = focusMode,
                         toast = postToast,
                         onToggleFocus = {
-                            focusMode = !focusMode
-                            if (focusMode) postToast("在预览画面上点一下，落一个聚焦点")
+                            if (!focusMode && state.project.zoom.mode == "push") {
+                                postToast("当前是「缓慢推进」模式，不按点击聚焦；切成经典或连续再点选")
+                            } else {
+                                focusMode = !focusMode
+                                if (focusMode) postToast("在预览画面上点一下，落一个聚焦点")
+                            }
                         },
                         onClose = {
                             tool = null

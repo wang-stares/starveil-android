@@ -57,6 +57,11 @@ data class Scene(
     val captionBg: Double = 73.0,
     val captionBottom: Double = 88.5,
     val captionColor: String = "#FFFFFF",
+    /** 样机外框：none / window-light / window-dark / browser-light / browser-dark / phone / tablet */
+    val frame: String = "none",
+    val vignette: Double = 0.0,
+    val grain: Double = 0.0,
+    val spotlight: Double = 0.0,
 )
 
 @Serializable
@@ -91,11 +96,13 @@ data class Project(
     val markers: List<Marker> = emptyList(),
     val scene: Scene = Scene(),
     val zoom: ZoomStyle = ZoomStyle(),
+    val audioMute: Boolean = false,
 )
 
 @Serializable
 data class ExportOptions(
     val format: String = "mp4",
+    val codec: String = "h264",
     val fps: Int = 30,
     val height: Int = 1080,
     val quality: Int = 20,
@@ -169,6 +176,31 @@ object ScenePresets {
                 padding = 4.0, radius = 2.0, shadow = 26.0, showClicks = true,
             ),
             "克制干净，软件教学",
+        ),
+        ScenePreset(
+            "story-phone", "掌中故事",
+            Scene(
+                ratio = "3:4", frame = "phone",
+                bgName = "极光青", bgFrom = "#0C3A56", bgTo = "#101A3B", bgAngle = 150.0,
+                padding = 4.5, radius = 3.0, shadow = 54.0, grain = 10.0,
+            ),
+            "竖屏手机样机，适合口播与开箱",
+        ),
+        ScenePreset(
+            "cinema-wide", "宽银幕影院",
+            Scene(
+                ratio = "2.39:1", bgName = "墨黑", bgFrom = "#12141C", bgTo = "#05060B",
+                padding = 4.0, radius = 1.5, shadow = 0.0, vignette = 45.0, grain = 18.0,
+            ),
+            "2.39:1 宽银幕，暗角与胶片颗粒",
+        ),
+        ScenePreset(
+            "browser-clear", "澄明窗口",
+            Scene(
+                frame = "browser-light", bgName = "月白", bgFrom = "#EDF3FF", bgTo = "#CFDEF9",
+                padding = 5.0, radius = 2.4, shadow = 40.0, spotlight = 25.0,
+            ),
+            "浅色浏览器窗口，点击聚光",
         ),
     )
 }

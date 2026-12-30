@@ -77,6 +77,10 @@ class GeometryTest {
         assertEquals(Pair(2160, 3840), canvasSize("9:16", 2160))
         assertEquals(Pair(720, 720), canvasSize("1:1", 720))
         assertEquals(Pair(1440, 1080), canvasSize("4:3", 1080))
+        assertEquals(Pair(1080, 1440), canvasSize("3:4", 1080))
+        assertEquals(Pair(720, 960), canvasSize("3:4", 720))
+        assertEquals(Pair(2580, 1080), canvasSize("2.39:1", 1080))
+        assertEquals(Pair(1080, 2580), canvasSize("1:2.39", 1080))
         assertEquals(Pair(1680, 720), canvasSize("21:9", 720))
         assertEquals(Pair(2520, 1080), canvasSize("21:9", 1080))
         assertEquals(Pair(1920, 1080), canvasSize("未知比例", 1080))
@@ -127,6 +131,35 @@ class GeometryTest {
         assertEquals(listOf(255.0, 255.0, 255.0), hexRgb("#FFF").toList())
         assertEquals(listOf(0.0, 0.0, 0.0), hexRgb("000000").toList())
         assertEquals(listOf(255.0, 255.0, 255.0), hexRgb("zzz").toList())
+    }
+
+    @Test fun computeLayout_framesExpandOuterAndShrinkContent() {
+        val base = computeLayout(1920, 1080, Scene(padding = 5.0, radius = 2.0, shadow = 50.0), 16.0 / 9.0)
+        val win = computeLayout(1920, 1080, Scene(padding = 5.0, radius = 2.0, shadow = 50.0, frame = "window-dark"), 16.0 / 9.0)
+        assertTrue(win.barHeight > 0.0)
+        assertTrue(win.h < base.h)
+        assertEquals(win.content.y - win.barHeight, win.outer.y, 1e-6)
+        assertEquals(win.content.h + win.barHeight, win.outer.h, 1e-6)
+        val phone = computeLayout(1920, 1080, Scene(padding = 5.0, radius = 2.0, shadow = 50.0, frame = "phone"), 16.0 / 9.0)
+        assertTrue(phone.bezel > 0.0)
+        assertTrue(phone.w < base.w && phone.h < base.h)
+        assertEquals(phone.content.x - phone.bezel, phone.outer.x, 1e-6)
+        assertEquals(phone.content.w + phone.bezel * 2.0, phone.outer.w, 1e-6)
+        assertEquals(phone.content.y - phone.bezel, phone.outer.y, 1e-6)
+    }
+
+    @Test fun zoomAt_pushModeUsesTimelineAndIgnoresClicks() {
+        val style = ZoomStyle(enabled = true, mode = "push", scale = 1.12)
+        val clicks = listOf(click(1.0, 0.2, 0.2))
+        assertEquals(1.0, zoomAt(0.0, clicks, style, 0.0, 8.0).z, 1e-9)
+        assertEquals(1.06, zoomAt(4.0, clicks, style, 4.0, 8.0).z, 1e-3)
+        val end = zoomAt(8.0, clicks, style, 8.0, 8.0)
+        assertEquals(1.12, end.z, 1e-9)
+        assertEquals(0.5, end.fx, 1e-9)
+        assertEquals(0.5, end.fy, 1e-9)
+        assertEquals(0, buildZoomSessions(clicks, style).size)
+        // 时长未知时退回 1.0×
+        assertEquals(1.0, zoomAt(4.0, clicks, style).z, 1e-9)
     }
 
     /* ---------------- 运镜 ---------------- */

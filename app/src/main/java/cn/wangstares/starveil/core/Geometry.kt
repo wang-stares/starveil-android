@@ -57,7 +57,7 @@ data class ZoomSample(val z: Double, val fx: Double, val fy: Double)
 
 /** 把相邻点击合并为一次运镜会话。 */
 fun buildZoomSessions(clicks: List<ClickEvent>, style: ZoomStyle): List<ZoomSession> {
-    if (!style.enabled) return emptyList()
+    if (!style.enabled || style.mode == "push") return emptyList()
     val enabled = clicks.filter { it.enabled }.sortedBy { it.t }
     if (enabled.isEmpty()) return emptyList()
     val e = easingOf(style.easing)
@@ -94,8 +94,28 @@ fun buildZoomSessions(clicks: List<ClickEvent>, style: ZoomStyle): List<ZoomSess
 }
 
 /** 给定源时间，返回镜头倍率与焦点（0..1）。 */
-fun zoomAt(t: Double, clicks: List<ClickEvent>, style: ZoomStyle): ZoomSample {
+fun zoomAt(t: Double, clicks: List<ClickEvent>, style: ZoomStyle): ZoomSample =
+    zoomAt(t, clicks, style, t, 0.0)
+
+/**
+ * 给定源时间与成片时间，返回镜头倍率与焦点（0..1）。
+ * mode = "push" 时不依赖点击，按成片时间从 1.0× 缓慢推进到设定倍率，焦点保持画面中心。
+ */
+fun zoomAt(
+    t: Double,
+    clicks: List<ClickEvent>,
+    style: ZoomStyle,
+    timelineT: Double,
+    duration: Double,
+): ZoomSample {
     if (!style.enabled) return ZoomSample(1.0, 0.5, 0.5)
+    if (style.mode == "push") {
+        if (duration <= 0.001) return ZoomSample(1.0, 0.5, 0.5)
+        val p = clamp(timelineT / duration, 0.0, 1.0)
+        val k = smootherstep(0.0, 1.0, p)
+        val peak = max(1.02, style.scale)
+        return ZoomSample(1.0 + (peak - 1.0) * k, 0.5, 0.5)
+    }
     val e = easingOf(style.easing)
     for (s in buildZoomSessions(clicks, style)) {
         if (t < s.start || t > s.end) continue
@@ -145,13 +165,18 @@ fun canvasSize(ratio: String, height: Int): Pair<Int, Int> {
         "9:16" -> 1080.0 to 1920.0
         "1:1" -> 1080.0 to 1080.0
         "4:3" -> 1440.0 to 1080.0
+        "3:4" -> 1080.0 to 1440.0
         "21:9" -> 2520.0 to 1080.0
+        "2.39:1" -> 2580.0 to 1080.0
+        "1:2.39" -> 1080.0 to 2580.0
         else -> 1920.0 to 1080.0
     }
     val k = height.coerceAtLeast(240) / 1080.0
     fun even(v: Double): Int = ((v * k) / 2.0).roundToInt() * 2
     return Pair(even(bw).coerceAtLeast(16), even(bh).coerceAtLeast(16))
 }
+
+data class RectBox(val x: Double, val y: Double, val w: Double, val h: Double)
 
 data class StageLayout(
     val x: Double,
@@ -162,30 +187,76 @@ data class StageLayout(
     val shadowBlur: Double,
     val shadowOffsetY: Double,
     val shadowAlpha: Double,
-)
+    val outer: RectBox,
+    val outerRadius: Double,
+    val frame: String,
+    val barHeight: Double,
+    val bezel: Double,
+    val minSide: Double,
+) {
+    val content: RectBox get() = RectBox(x, y, w, h)
+}
 
 fun computeLayout(canvasW: Int, canvasH: Int, scene: Scene, srcAspect: Double): StageLayout {
     val wf = canvasW.toDouble()
     val hf = canvasH.toDouble()
     val minSide = min(wf, hf)
     val pad = scene.padding / 100.0 * minSide
-    val boxW = max(1.0, wf - pad * 2.0)
-    val boxH = max(1.0, hf - pad * 2.0)
+    val frame = scene.frame.ifBlank { "none" }
+    val isWindow = frame == "window-light" || frame == "window-dark"
+    val isBrowser = frame == "browser-light" || frame == "browser-dark"
+    val isBarFrame = isWindow || isBrowser
+    val isPhone = frame == "phone"
+    val isTablet = frame == "tablet"
+    val barHeight = if (isBarFrame) minSide * 0.046 else 0.0
+    val bezel = when {
+        isPhone -> minSide * 0.024
+        isTablet -> minSide * 0.03
+        else -> 0.0
+    }
+    val insetTop = if (isBarFrame) barHeight else bezel
+    val insetSide = if (isBarFrame) 0.0 else bezel
+    val insetBottom = if (isBarFrame) 0.0 else bezel
+    val boxX = pad + insetSide
+    val boxY = pad + insetTop
+    val boxW = max(1.0, wf - pad * 2.0 - insetSide * 2.0)
+    val boxH = max(1.0, hf - pad * 2.0 - insetTop - insetBottom)
     var cw = boxW
     var ch = cw / max(0.01, srcAspect)
     if (ch > boxH) {
         ch = boxH
         cw = ch * max(0.01, srcAspect)
     }
-    val x = pad + (boxW - cw) / 2.0
-    val y = pad + (boxH - ch) / 2.0
+    val x = boxX + (boxW - cw) / 2.0
+    val y = boxY + (boxH - ch) / 2.0
     val radius = scene.radius / 100.0 * min(cw, ch)
+    val outer: RectBox
+    val outerRadius: Double
+    if (isBarFrame) {
+        val oh = ch + barHeight
+        outer = RectBox(x, y - barHeight, cw, oh)
+        outerRadius = min(radius + minSide * 0.006, min(cw, oh) / 2.0)
+    } else if (bezel > 0.0) {
+        val ow = cw + bezel * 2.0
+        val oh = ch + bezel * 2.0
+        outer = RectBox(x - bezel, y - bezel, ow, oh)
+        outerRadius = min(radius + bezel * 1.6, min(ow, oh) / 2.0)
+    } else {
+        outer = RectBox(x, y, cw, ch)
+        outerRadius = radius
+    }
     val strength = scene.shadow / 100.0
     return StageLayout(
         x = x, y = y, w = cw, h = ch, radius = radius,
         shadowBlur = strength * minSide * 0.075,
         shadowOffsetY = strength * minSide * 0.028,
         shadowAlpha = strength * 0.62,
+        outer = outer,
+        outerRadius = outerRadius,
+        frame = frame,
+        barHeight = barHeight,
+        bezel = bezel,
+        minSide = minSide,
     )
 }
 

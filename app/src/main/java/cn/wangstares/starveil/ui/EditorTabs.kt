@@ -94,6 +94,7 @@ fun SmallChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) 
 }
 
 private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
+private fun fmt2(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
 
 /* ============================== 剪辑面板 ============================== */
 
@@ -246,7 +247,7 @@ fun MotionSheetContent(
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 14.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
             SwitchRow(
                 "自动运镜",
-                "点击时推近到焦点，停留后平滑回落",
+                if (z.mode == "push") "按成片时间整片缓慢推进，不依赖点击" else "点击时推近到焦点，停留后平滑回落",
                 z.enabled,
                 { v -> state.updateZoom { it.copy(enabled = v) } },
             )
@@ -256,46 +257,81 @@ fun MotionSheetContent(
         } else {
             SectionLabel("运镜风格")
             Segmented(
-                listOf("classic" to "经典推近", "flow" to "流动跟随"),
+                listOf("classic" to "经典推近", "flow" to "流动跟随", "push" to "缓慢推进"),
                 z.mode,
-                { m -> state.updateZoom { it.copy(mode = m) } },
+                { m ->
+                    state.updateZoom { cur ->
+                        val nextScale = when {
+                            m == "push" -> if (cur.scale < 1.02 || cur.scale > 1.8) 1.12 else cur.scale
+                            cur.scale < 1.2 -> 1.9
+                            else -> cur.scale
+                        }
+                        cur.copy(mode = m, scale = nextScale)
+                    }
+                },
                 Modifier.fillMaxWidth(),
             )
-            SectionLabel("运镜节奏")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ZOOM_QUICK.forEach { q ->
-                    val active = abs(z.scale - q.scale) < 0.01 && abs(z.dwell - q.dwell) < 0.01 && z.easing == q.easing
-                    Column(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
-                            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
-                            .clickable { state.updateZoom { it.copy(scale = q.scale, dwell = q.dwell, easing = q.easing) } }
-                            .padding(vertical = 9.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(q.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text(q.sub, color = StarColors.TextMuted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+            if (z.mode == "push") {
+                GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                    LabeledSlider("缓慢推进倍率", fmt2(z.scale) + "×", z.scale.toFloat(), 1.02f..1.8f, { v ->
+                        state.updateZoom { it.copy(scale = v.toDouble()) }
+                    })
+                    Text(
+                        "从片头 1.00× 平滑推进到片尾倍率，适合讲解、开箱和氛围感成片，不需要逐个点聚焦点。",
+                        color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
+                }
+            } else {
+                SectionLabel("运镜节奏")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ZOOM_QUICK.forEach { q ->
+                        val active = abs(z.scale - q.scale) < 0.01 && abs(z.dwell - q.dwell) < 0.01 && z.easing == q.easing
+                        Column(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                                .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
+                                .clickable { state.updateZoom { it.copy(scale = q.scale, dwell = q.dwell, easing = q.easing) } }
+                                .padding(vertical = 9.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(q.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(q.sub, color = StarColors.TextMuted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                        }
                     }
                 }
-            }
-            SectionLabel("缓动曲线")
-            Segmented(
-                listOf("silky" to "丝滑", "snappy" to "迅捷", "gentle" to "柔和"),
-                z.easing,
-                { e -> state.updateZoom { it.copy(easing = e) } },
-                Modifier.fillMaxWidth(),
-            )
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
-                LabeledSlider("放大倍率", fmt1(z.scale) + "×", z.scale.toFloat(), 1.2f..3f, { v ->
-                    state.updateZoom { it.copy(scale = v.toDouble()) }
-                })
-                LabeledSlider("停留时长", fmt1(z.dwell) + " 秒", z.dwell.toFloat(), 0.6f..5f, { v ->
-                    state.updateZoom { it.copy(dwell = v.toDouble()) }
-                })
+                SectionLabel("缓动曲线")
+                Segmented(
+                    listOf("silky" to "丝滑", "snappy" to "迅捷", "gentle" to "柔和"),
+                    z.easing,
+                    { e -> state.updateZoom { it.copy(easing = e) } },
+                    Modifier.fillMaxWidth(),
+                )
+                GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                    LabeledSlider("放大倍率", fmt1(z.scale) + "×", z.scale.toFloat(), 1.2f..3f, { v ->
+                        state.updateZoom { it.copy(scale = v.toDouble()) }
+                    })
+                    LabeledSlider("停留时长", fmt1(z.dwell) + " 秒", z.dwell.toFloat(), 0.6f..5f, { v ->
+                        state.updateZoom { it.copy(dwell = v.toDouble()) }
+                    })
+                }
             }
         }
 
+        if (z.mode == "push") {
+            SectionLabel("本片运镜")
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                Text(
+                    if (z.enabled) "整片缓慢推进 · ${fmt2(z.scale)}×" else "缓慢推进已关闭，成片保持 1.0× 全局视图。",
+                    color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "缓慢推进不使用聚焦点；想按点击推近，请切回「经典推近」或「流动跟随」。",
+                    color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                )
+            }
+        } else {
         SectionLabel("手动聚焦")
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -369,6 +405,7 @@ fun MotionSheetContent(
                     ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
                 }
             }
+        }
         }
         Spacer(Modifier.height(4.dp))
     }
@@ -576,12 +613,49 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("画幅比例")
-        Segmented(
-            listOf("16:9" to "16:9", "9:16" to "9:16", "1:1" to "1:1", "4:3" to "4:3", "21:9" to "21:9"),
-            scene.ratio,
-            { r -> state.updateScene { it.copy(ratio = r) } },
-            Modifier.fillMaxWidth(),
+        val ratioRows = listOf(
+            listOf("16:9", "9:16", "1:1", "4:3"),
+            listOf("3:4", "21:9", "2.39:1", "1:2.39"),
         )
+        ratioRows.forEach { row ->
+            Segmented(
+                row.map { it to it },
+                if (scene.ratio in row) scene.ratio else "",
+                { r -> state.updateScene { it.copy(ratio = r) } },
+                Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+
+        SectionLabel("样机外框")
+        val frameChoices = listOf(
+            "none" to "无外框", "window-light" to "浅色窗口", "window-dark" to "深色窗口", "browser-light" to "浅色浏览器",
+            "browser-dark" to "深色浏览器", "phone" to "手机样机", "tablet" to "平板样机",
+        )
+        frameChoices.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (id, label) ->
+                    val active = scene.frame == id
+                    Box(
+                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(12.dp))
+                            .clickable { state.updateScene { it.copy(frame = id) } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            color = if (active) StarColors.AccentText else StarColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("场景预设", Modifier.weight(1f))
@@ -680,12 +754,37 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 state.updateScene { it.copy(bgAngle = v.toDouble()) }
             })
         }
+        SectionLabel("镜头质感")
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            LabeledSlider("暗角", "${scene.vignette.roundToInt()}%", scene.vignette.toFloat(), 0f..100f, { v ->
+                state.updateScene { it.copy(vignette = v.toDouble().coerceIn(0.0, 100.0)) }
+            })
+            LabeledSlider("胶片颗粒", "${scene.grain.roundToInt()}%", scene.grain.toFloat(), 0f..100f, { v ->
+                state.updateScene { it.copy(grain = v.toDouble().coerceIn(0.0, 100.0)) }
+            })
+            LabeledSlider("点击聚光", "${scene.spotlight.roundToInt()}%", scene.spotlight.toFloat(), 0f..100f, { v ->
+                state.updateScene { it.copy(spotlight = v.toDouble().coerceIn(0.0, 100.0)) }
+            })
+            Text(
+                "暗角与颗粒为整片增加镜头质感；点击聚光会在点击后短暂压暗四周，把视线聚到操作位置。",
+                color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+            )
+        }
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
             SwitchRow(
                 "显示点击涟漪",
                 "在聚焦点位置绘制星环，焦点更醒目",
                 scene.showClicks,
                 { v -> state.updateScene { it.copy(showClicks = v) } },
+            )
+        }
+        SectionLabel("声音")
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
+            SwitchRow(
+                "静音原声",
+                "预览与导出都不使用原视频音轨",
+                state.project.audioMute,
+                { v -> state.mutate { p -> p.copy(audioMute = v) } },
             )
         }
         Spacer(Modifier.height(4.dp))
@@ -712,7 +811,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
     if (savePresetOpen) {
         TextInputDialog(
             title = "存为我的预设",
-            subtitle = "保存当前画幅、背景、留白、圆角、阴影与字幕样式",
+            subtitle = "保存当前画幅、背景、外框、质感与字幕样式",
             initial = "我的预设 ${userPresets.size + 1}",
             placeholder = "给预设起个名字",
             confirmLabel = "保存预设",

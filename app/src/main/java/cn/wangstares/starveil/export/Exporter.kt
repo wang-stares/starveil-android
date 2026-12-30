@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -32,16 +33,29 @@ import kotlin.math.roundToLong
 
 class ExportCancelled : Exception("已取消导出")
 
+/** 请求 HEVC 但设备没有可用编码器时回退 H.264；单独拆出便于单测。 */
+internal fun targetVideoCodec(requested: String, hevcSupported: Boolean): String =
+    if (requested == "hevc" && hevcSupported) "hevc" else "h264"
+
+internal fun videoCodecMime(codec: String): String =
+    if (codec == "hevc") MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+
 /**
  * Android 端导出管线：
- *   MediaMetadataRetriever 取帧 → FrameRenderer 合成 → MediaCodec(H.264) 编码 → MediaMuxer 封装
- *   音轨从原素材按时间线片段重映射时间戳直接复制（AAC 不重编码）。
+ *   MediaMetadataRetriever 取帧 → FrameRenderer 合成 → MediaCodec(H.264 / HEVC，不支持 HEVC 自动回退) 编码
+ *   → MediaMuxer 封装；音轨从原素材按时间线片段重映射时间戳直接复制（AAC 不重编码）。
  */
 object Exporter {
 
     data class Progress(val percent: Int, val stage: String)
 
-    data class ExportResult(val uri: Uri, val displayName: String, val savedToGallery: Boolean)
+    data class ExportResult(
+        val uri: Uri,
+        val displayName: String,
+        val savedToGallery: Boolean,
+        val usedCodec: String = "h264",
+        val codecFallback: Boolean = false,
+    )
 
     suspend fun export(
         context: Context,
@@ -73,6 +87,7 @@ object Exporter {
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportResult {
+        if (project.audioMute) throw IllegalStateException("工程已静音原声，请先关闭「静音原声」再导出音频")
         if (!project.asset.hasAudio) throw IllegalStateException("源视频没有音轨，无法只导出音频")
         if (timelineDuration(project) <= 0.05) throw IllegalStateException("时间线为空，无法导出音频")
         onProgress(Progress(5, "准备音轨"))
@@ -134,9 +149,22 @@ object Exporter {
         if (totalFrames <= 0) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
 
         val temp = File(context.cacheDir, "starveil_export_$stamp.mp4")
-        val bitrate = bitrateFor(W, H, outFps, options.quality)
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
+        val hevcSupported = supportsEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, W, H)
+        var usedCodec = targetVideoCodec(options.codec, hevcSupported)
+        var mime = videoCodecMime(usedCodec)
+        val codec = try {
+            MediaCodec.createEncoderByType(mime)
+        } catch (e: Exception) {
+            if (usedCodec == "hevc") {
+                usedCodec = "h264"
+                mime = videoCodecMime(usedCodec)
+                MediaCodec.createEncoderByType(mime)
+            } else {
+                throw e
+            }
+        }
+        val bitrate = bitrateFor(W, H, outFps, options.quality, usedCodec)
+        val videoFormat = MediaFormat.createVideoFormat(mime, W, H).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, outFps)
@@ -192,7 +220,7 @@ object Exporter {
         try {
             muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             // 音轨先登记（格式固定），最后再写入采样
-            val hasAudio = project.asset.hasAudio
+            val hasAudio = project.asset.hasAudio && !project.audioMute
             if (hasAudio) {
                 val ex = MediaExtractor()
                 ex.setDataSource(source.absolutePath)
@@ -289,7 +317,13 @@ object Exporter {
             val displayName = "${name}_${stamp}.mp4"
             val uri = publish(context, temp, displayName, "video/mp4", false)
             onProgress(Progress(100, "完成"))
-            return ExportResult(uri, displayName, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            return ExportResult(
+                uri = uri,
+                displayName = displayName,
+                savedToGallery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+                usedCodec = usedCodec,
+                codecFallback = options.codec == "hevc" && usedCodec != "hevc",
+            )
         } catch (e: Exception) {
             runCatching { muxer?.release() }
             temp.delete()
@@ -357,7 +391,16 @@ object Exporter {
         return null
     }
 
-    private fun bitrateFor(w: Int, h: Int, fps: Int, quality: Int): Int {
+    private fun supportsEncoder(mime: String, w: Int, h: Int): Boolean = runCatching {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        list.codecInfos.any { info ->
+            if (!info.isEncoder) return@any false
+            if (info.supportedTypes.none { it.equals(mime, ignoreCase = true) }) return@any false
+            info.getCapabilitiesForType(mime).videoCapabilities?.isSizeSupported(w, h) ?: false
+        }
+    }.getOrDefault(false)
+
+    private fun bitrateFor(w: Int, h: Int, fps: Int, quality: Int, codec: String = "h264"): Int {
         // quality 沿用桌面端 CRF 语义：数值越小越精细
         val factor = when {
             quality <= 16 -> 2.2
@@ -367,7 +410,8 @@ object Exporter {
             else -> 0.7
         }
         val base = w.toLong() * h.toLong() * fps * 0.16
-        return (base * factor).toLong().coerceIn(1_500_000L, 80_000_000L).toInt()
+        val codecScale = if (codec == "hevc") 0.62 else 1.0
+        return (base * factor * codecScale).toLong().coerceIn(1_200_000L, 80_000_000L).toInt()
     }
 
     /** RGBA → YUV420 (BT.601 limited) 并写入编码器的输入 Image。 */
