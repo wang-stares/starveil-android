@@ -177,7 +177,7 @@ fun computeLayout(canvasW: Int, canvasH: Int, scene: Scene, srcAspect: Double): 
     )
 }
 
-/** 画布背景：线性渐变 + 紫星光晕 + 月银余辉（与桌面端 renderStage 对齐）。 */
+/** 画布背景：线性渐变 + 星幕蓝光晕 + 月白余辉（与 FrameRenderer.buildBackground 一致，仅作预览兜底）。 */
 fun backgroundAt(px: Double, py: Double, w: Double, h: Double, scene: Scene): Triple<Double, Double, Double> {
     val c0 = hexRgb(scene.bgFrom)
     val c1 = hexRgb(scene.bgTo)
@@ -200,8 +200,8 @@ fun backgroundAt(px: Double, py: Double, w: Double, h: Double, scene: Scene): Tr
     if (d < gr) {
         val k = 1.0 - d / gr
         val a = if (k > 0.5) 0.16 + (0.04 - 0.16) * ((k - 0.5) / 0.5) else 0.04 * (k / 0.5)
-        r = r * (1 - a) + 155.0 * a
-        g = g * (1 - a) + 123.0 * a
+        r = r * (1 - a) + 46.0 * a
+        g = g * (1 - a) + 107.0 * a
         b = b * (1 - a) + 255.0 * a
     }
     // 月银余辉
@@ -210,10 +210,10 @@ fun backgroundAt(px: Double, py: Double, w: Double, h: Double, scene: Scene): Tr
     val mr = maxSide * 0.42
     val dm = Math.hypot(px - mx, py - my)
     if (dm < mr) {
-        val a = 0.07 * (1.0 - dm / mr).pow(2)
-        r = r * (1 - a) + 244.0 * a
-        g = g * (1 - a) + 230.0 * a
-        b = b * (1 - a) + 198.0 * a
+        val a = 0.08 * (1.0 - dm / mr).pow(2)
+        r = r * (1 - a) + 207.0 * a
+        g = g * (1 - a) + 224.0 * a
+        b = b * (1 - a) + 255.0 * a
     }
     return Triple(r, g, b)
 }

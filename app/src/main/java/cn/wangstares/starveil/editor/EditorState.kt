@@ -4,11 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.ZoomSession
 import cn.wangstares.starveil.core.clamp
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.core.timelineStarts
 import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.model.Caption
+import cn.wangstares.starveil.model.ClickEvent
 import cn.wangstares.starveil.model.Ids
 import cn.wangstares.starveil.model.Marker
 import cn.wangstares.starveil.model.Project
@@ -206,5 +208,78 @@ class EditorState(val store: ProjectStore, initial: Project) {
 
     fun updateZoom(block: (ZoomStyle) -> ZoomStyle) {
         mutate { p -> p.copy(zoom = block(p.zoom)) }
+    }
+
+    /* ------------------------------ 拖动修剪（连续手势，只记一步撤销） ------------------------------ */
+
+    private var gestureBase: Project? = null
+
+    /** 手指按下、开始拖动片段边缘时调用：记下起点，拖动过程不压撤销栈。 */
+    fun beginGestureEdit() {
+        if (gestureBase == null) gestureBase = project
+    }
+
+    /** 拖动过程中的实时修改：不写撤销栈、不打断手感。 */
+    fun gestureEdit(block: (Project) -> Project) {
+        val next = block(project)
+        if (next == project) return
+        playing = false
+        project = next
+        t = t.coerceIn(0.0, duration)
+        saved = false
+    }
+
+    /** 松手：把整段拖动合并成一步撤销。 */
+    fun endGestureEdit() {
+        val base = gestureBase ?: return
+        gestureBase = null
+        if (project != base) {
+            undoStack.addLast(base)
+            if (undoStack.size > 60) undoStack.removeFirst()
+            redoStack.clear()
+            historyVersion++
+        }
+    }
+
+    fun cancelGestureEdit() {
+        val base = gestureBase ?: return
+        gestureBase = null
+        project = base
+        t = t.coerceIn(0.0, duration)
+    }
+
+    /* ------------------------------ 剪映式聚焦点 / 跳转 ------------------------------ */
+
+    /** 在当前播放头对应的源画面位置落一个聚焦点（手动缩放点）。 */
+    fun addZoomPointAtPlayhead(x: Double = 0.5, y: Double = 0.5): Boolean {
+        val hit = timelineToSource(project.segments, t) ?: return false
+        val c = ClickEvent(
+            id = Ids.new("clk"),
+            t = hit.sourceT.coerceAtLeast(0.0),
+            x = x.coerceIn(0.02, 0.98),
+            y = y.coerceIn(0.02, 0.98),
+            enabled = true,
+        )
+        mutate { p -> p.copy(clicks = (p.clicks + c).sortedBy { it.t }) }
+        return true
+    }
+
+    /** 删除一次完整的运镜（合并后的所有点击）。 */
+    fun deleteZoomSession(session: ZoomSession) {
+        val ids = session.clicks.map { it.id }.toSet()
+        if (ids.isEmpty()) return
+        mutate { p -> p.copy(clicks = p.clicks.filter { it.id !in ids }) }
+    }
+
+    /** 不打断选择地跳转到某个成片时刻。 */
+    fun jumpTo(time: Double) {
+        playing = false
+        seekTo(time)
+    }
+
+    /** 跳到某个源时间（第一个包含它的片段）。 */
+    fun jumpToSource(srcT: Double) {
+        val tl = sourceToTimeline(project.segments, srcT) ?: return
+        jumpTo(tl)
     }
 }

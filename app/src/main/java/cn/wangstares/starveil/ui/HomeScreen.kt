@@ -2,6 +2,7 @@ package cn.wangstares.starveil.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -117,7 +120,7 @@ fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandWordmark(Modifier.weight(1f))
-                Pill("v0.2.0 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                Pill("v0.3.0 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
             }
 
             Spacer(Modifier.height(22.dp))
@@ -154,7 +157,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "录制时记住每一次点击，回放时自动推近、平移、回落；再配上场景画布与双语字幕，手机录屏也能有发布级的节奏。",
+                        "录制时记住每一次点击，回放时自动推近、平移、回落；剪映式时间线拖一拖就能修剪，再配上场景画布与双语字幕，手机录屏也能有发布级的节奏。",
                         color = StarColors.TextSecondary,
                         fontSize = 13.5.sp,
                         lineHeight = 21.sp,
@@ -187,7 +190,7 @@ fun HomeScreen(
                         FeaturePill("点击自动运镜")
                         FeaturePill("场景画布")
                         FeaturePill("双语字幕")
-                        FeaturePill("时间轴精剪")
+                        FeaturePill("剪映式时间线")
                     }
                 }
             }
@@ -224,12 +227,12 @@ fun HomeScreen(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FeatureCard(Modifier.weight(1f), GlyphKind.Sparkle, "点击 → 推近", "焦点跟随光标，慢进慢出、平滑回落")
-                FeatureCard(Modifier.weight(1f), GlyphKind.Orbit, "场景画布", "圆角、阴影、光晕与 5 种画幅")
+                FeatureCard(Modifier.weight(1f), GlyphKind.Frame, "场景画布", "圆角、阴影、光晕与 5 种画幅")
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FeatureCard(Modifier.weight(1f), GlyphKind.Caption, "双语字幕", "主副两行，支持 SRT 导入导出")
-                FeatureCard(Modifier.weight(1f), GlyphKind.Scissors, "无损精剪", "分割、删除、修剪，随时撤销")
+                FeatureCard(Modifier.weight(1f), GlyphKind.Scissors, "无损精剪", "拖手柄修剪、手指搓动、双指缩放，随时撤销")
             }
 
             Spacer(Modifier.height(26.dp))
@@ -312,6 +315,9 @@ private fun EmptyProjectCard(onRecord: () -> Unit) {
 @Composable
 private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit) {
     val count = project.clicks.count { it.enabled }
+    val ctx = LocalContext.current
+    val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val cover = rememberVideoCover(coverPath, 0.0)
     Row(
         Modifier
             .fillMaxWidth()
@@ -337,7 +343,16 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
                 .border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            BrandMark(Modifier.size(34.dp))
+            if (cover != null) {
+                Image(
+                    bitmap = cover,
+                    contentDescription = "工程封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                BrandMark(Modifier.size(34.dp))
+            }
             Text(
                 project.scene.ratio,
                 color = Color.White,

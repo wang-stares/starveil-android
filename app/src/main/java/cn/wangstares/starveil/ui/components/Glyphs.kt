@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -137,6 +137,46 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
                 lineTo(w * 0.86f, h * 0.78f); lineTo(w * 0.14f, h * 0.78f); close()
             }
             drawPath(path, tint, style = stroke)
+        }
+        GlyphKind.Fullscreen -> {
+            // 四角向外的取景框
+            drawLine(tint, p(0.14f, 0.34f), p(0.14f, 0.14f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.14f, 0.14f), p(0.34f, 0.14f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.66f, 0.14f), p(0.86f, 0.14f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.86f, 0.14f), p(0.86f, 0.34f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.86f, 0.66f), p(0.86f, 0.86f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.86f, 0.86f), p(0.66f, 0.86f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.34f, 0.86f), p(0.14f, 0.86f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.14f, 0.86f), p(0.14f, 0.66f), sw, StrokeCap.Round)
+        }
+        GlyphKind.ExitFullscreen -> {
+            drawLine(tint, p(0.14f, 0.36f), p(0.36f, 0.36f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.36f, 0.36f), p(0.36f, 0.14f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.64f, 0.14f), p(0.64f, 0.36f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.64f, 0.36f), p(0.86f, 0.36f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.86f, 0.64f), p(0.64f, 0.64f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.64f, 0.64f), p(0.64f, 0.86f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.36f, 0.86f), p(0.36f, 0.64f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.36f, 0.64f), p(0.14f, 0.64f), sw, StrokeCap.Round)
+        }
+        GlyphKind.Focus -> {
+            // 准星：圆 + 四向刻度 + 中心点
+            drawCircle(tint, radius = w * 0.22f, center = p(0.5f, 0.5f), style = stroke)
+            drawLine(tint, p(0.5f, 0.08f), p(0.5f, 0.26f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.5f, 0.74f), p(0.5f, 0.92f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.08f, 0.5f), p(0.26f, 0.5f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.74f, 0.5f), p(0.92f, 0.5f), sw, StrokeCap.Round)
+            drawCircle(tint, radius = w * 0.055f, center = p(0.5f, 0.5f))
+        }
+        GlyphKind.ChevronDown -> {
+            val path = Path().apply { moveTo(w * 0.2f, h * 0.36f); lineTo(w * 0.5f, h * 0.66f); lineTo(w * 0.8f, h * 0.36f) }
+            drawPath(path, tint, style = stroke)
+        }
+        GlyphKind.Frame -> {
+            // 画幅：外框 + 对角裁切角
+            drawRoundRect(tint, p(0.14f, 0.22f), Size(w * 0.72f, h * 0.56f), CornerRadius(w * 0.1f), style = stroke)
+            drawLine(tint, p(0.34f, 0.32f), p(0.34f, 0.68f), sw * 0.8f, StrokeCap.Round)
+            drawLine(tint, p(0.34f, 0.68f), p(0.72f, 0.68f), sw * 0.8f, StrokeCap.Round)
         }
     }
 }

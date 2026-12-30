@@ -15,7 +15,8 @@
 ┌─────────────────────────── 剪辑 ───────────────────────────┐
 │ EditorState（project / t / playing / 撤销重做栈）
 │   ├─ PreviewFrame：PreviewEngine → FrameRenderer(小尺寸) → ImageBitmap
-│   ├─ TimelineScrubber：Canvas 多轨时间线 + 拖动定位
+│   ├─ EditorTimeline：居中播放头胶片时间线（缩略图 / 字幕轨 / 运镜事件轨）
+│   ├─ EditorToolSheet：剪辑 / 运镜 / 字幕 / 画布 四个底部弹出面板
 │   └─ 自动保存：project 变化后 550ms → ProjectStore.save
 └────────────────────────────────────────────────────────────┘
                               │
@@ -91,14 +92,18 @@
 
 - `PreviewEngine`：持有一个 `MediaMetadataRetriever`、按 `(project, 宽, 高)` 缓存 `FrameRenderer` 与输出位图；`timelineToSource` 把成片时间映射到源时间，取最近帧（失败回退关键帧 / 上一帧）交给 `FrameRenderer`。
 - `PreviewFrame`：以 72ms 间隔轮询最新的 `(project, t)`，有变化才在 `Dispatchers.Default` 上重新合成，避免播放时排队堆积。
-- `TimelineScrubber`：`StarSlider` + `TimelineCanvas`（片段块、字幕条、点击星点、标记小旗、播放头），`detectTapGestures` / `detectDragGestures` 定位。
+- `EditorTimeline`（`ui/TimelineView.kt`）：剪映式时间线，播放头固定在正中，轨道以 `x = 中心 + (tt - t) × pps` 绘制。单指拖动 = 搓动播放头，双指捏合 = 调整 `pps`（14–280 dp/s）；轻点主轨选中片段并跳转，轻点字幕条选中字幕并打开字幕面板，轻点事件轨圆点跳到对应运镜；选中片段两端绘制白色手柄，`beginGestureEdit / gestureEdit / endGestureEdit` 连续修剪片头 / 片尾并合并成一步撤销。
+- 胶片缩略图（`ui/Filmstrip.kt`）：`rememberFilmstrip` 按源时长均匀抽取 56 帧（`getScaledFrameAtTime` 优先，失败回退 `getFrameAtTime`），逐帧发布到 `SnapshotStateList`，时间线先出占位色块再逐步点亮；主轨按源时间桶裁剪绘制。`rememberVideoCover` 取首帧用于首页工程卡片。
+- 底部工具面板（`ui/EditorTabs.kt`）：`EditSheetContent`（分割 / 删除 / 标记 / 聚焦点列表）、`MotionSheetContent`（自动运镜、风格、三档节奏、缓动、倍率、停留、手动聚焦、本片运镜）、`CaptionSheetContent`（字幕列表、对齐播放头、SRT、字幕样式）、`SceneSheetContent`（5 画幅、6 预设、6 背景 + 自定义渐变、布局滑杆、涟漪）。
+- 全屏预览：`EditorScreen` 内全屏覆盖层，轻点切换播放、双击或按钮退出；「在预览上点选聚焦点」模式把点击坐标经 `visibleRect` 反算成源画面归一化坐标，调用 `addZoomPointAtPlayhead(x, y)`。
 - 播放：`LaunchedEffect(playing)` 用 `withFrameNanos` 累加真实帧间隔推进 `t`，到末尾自动暂停。
 
 ## 编辑状态（`editor/EditorState.kt`）
 
 - `project`（`mutableStateOf`）、`t`、`playing`、`selectedSegmentId`、`selectedCaptionId`、`saved`、`historyVersion`。
 - `mutate {}`：入 undo 栈（上限 60）、清空 redo、暂停播放、写回 project、裁剪 `t`、标记未保存。
-- 操作：`splitAtPlayhead`（两侧至少 0.12s）、`deleteSelectedSegment`（至少保留 1 段）、`trimSelected("left"|"right")`（至少 0.2s）、`addCaptionAtPlayhead`（默认 2.4s）、`updateCaption / deleteCaption / replaceCaptions`、`addMarker / deleteMarker`、`toggleClick / deleteClick`、`updateScene / applyPreset / updateZoom`、`rename`。
+- 操作：`splitAtPlayhead`（两侧至少 0.12s）、`deleteSelectedSegment`（至少保留 1 段）、`trimSelected("left"|"right")`（至少 0.2s）、`addCaptionAtPlayhead`（默认 2.4s）、`updateCaption / deleteCaption / replaceCaptions`、`addMarker / deleteMarker`、`toggleClick / deleteClick`、`addZoomPointAtPlayhead(x, y)`（手动聚焦点）、`deleteZoomSession`（整次删除合并后的运镜）、`updateScene / applyPreset / updateZoom`、`rename`、`jumpTo / jumpToSource`。
+- 拖动修剪用 `beginGestureEdit()` → `gestureEdit {}`（不压撤销栈的实时修改）→ `endGestureEdit()`（整段拖动只记一步撤销）；双指缩放或手势被打断时 `cancelGestureEdit()` 回滚。
 - 自动保存：`LaunchedEffect(state.project)` 550ms 防抖，保存后若工程未再变则 `markSaved()`。
 
 ## 导出（`export/Exporter.kt`）

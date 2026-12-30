@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -30,8 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.editor.EditorState
+import cn.wangstares.starveil.editor.sourceToTimeline
+import cn.wangstares.starveil.model.ScenePreset
 import cn.wangstares.starveil.model.ScenePresets
+import cn.wangstares.starveil.ui.components.GhostButton
 import cn.wangstares.starveil.ui.components.GlassCard
 import cn.wangstares.starveil.ui.components.Glyph
 import cn.wangstares.starveil.ui.components.GlyphKind
@@ -39,112 +45,28 @@ import cn.wangstares.starveil.ui.components.LabeledSlider
 import cn.wangstares.starveil.ui.components.Pill
 import cn.wangstares.starveil.ui.components.SectionLabel
 import cn.wangstares.starveil.ui.components.Segmented
+import cn.wangstares.starveil.ui.components.StarSwitch
 import cn.wangstares.starveil.ui.components.SwitchRow
 import cn.wangstares.starveil.ui.theme.StarColors
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/* ============================== 剪辑 ============================== */
+/* ============================== 通用小件 ============================== */
 
 @Composable
-fun EditTabContent(state: EditorState, toast: (String) -> Unit) {
-    val p = state.project
-    val segCount = p.segments.size
-    val segIdx = p.segments.indexOfFirst { it.id == state.selectedSegmentId }.let { if (it < 0) 0 else it }
-    val seg = p.segments.getOrNull(segIdx)
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionChip(Modifier.weight(1f), GlyphKind.Scissors, "在播放头分割") {
-                val before = state.project.segments.size
-                state.splitAtPlayhead()
-                toast(if (state.project.segments.size > before) "已在此处分割片段" else "播放头太靠近片段边缘，无法分割")
-            }
-            ActionChip(Modifier.weight(1f), GlyphKind.Trash, "删除选中片段", enabled = segCount > 1) {
-                state.deleteSelectedSegment()
-                toast("已删除片段，可点右上角撤销")
-            }
-            ActionChip(Modifier.weight(1f), GlyphKind.Marker, "打一个标记") {
-                state.addMarker()
-                toast("已打标记")
-            }
-        }
-        if (seg != null) {
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("选中片段 ${segIdx + 1} / $segCount", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text("${timeShort(seg.start)} → ${timeShort(seg.end)}", color = StarColors.Violet300, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("修剪", color = StarColors.TextMuted, fontSize = 11.5.sp)
-                    SmallChip("左缘到播放头") {
-                        state.trimSelected("left")
-                        toast("已把片段起点修剪到播放头")
-                    }
-                    SmallChip("右缘到播放头") {
-                        state.trimSelected("right")
-                        toast("已把片段终点修剪到播放头")
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text("点时间线里的片段可切换选中；分割、修剪、删除都不会改动原始素材。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("点击记录", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-            Spacer(Modifier.width(8.dp))
-            Pill("${p.clicks.count { it.enabled }} / ${p.clicks.size} 参与运镜", color = StarColors.AccentText, background = StarColors.AccentSoft)
-        }
-        if (p.clicks.isEmpty()) {
-            Text(
-                "这个视频没有点击记录（录制时未开启触控观察，或是导入的视频）。仍可在「运镜」页调整镜头参数，在「画布」页调整场景。",
-                color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
-            )
-        } else {
-            p.clicks.forEachIndexed { i, c ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(StarColors.Panel)
-                        .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
-                        .clickable { state.toggleClick(c.id) }
-                        .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(if (c.enabled) StarColors.AccentSoft else Color(0xFFF0F2F6)),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("${i + 1}", color = if (c.enabled) StarColors.Violet300 else StarColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                    Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
-                        Text("第 ${String.format(Locale.US, "%.1f", c.t)} 秒", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text(String.format(Locale.US, "点击位置 %.0f%% × %.0f%%", c.x * 100, c.y * 100), color = StarColors.TextMuted, fontSize = 10.5.sp)
-                    }
-                    Pill(if (c.enabled) "运镜" else "已关", color = if (c.enabled) StarColors.AccentText else StarColors.TextMuted, background = if (c.enabled) StarColors.AccentSoft else Color(0xFFF0F2F6))
-                    Spacer(Modifier.width(4.dp))
-                    Box(
-                        Modifier.size(30.dp).clip(CircleShape).clickable { state.deleteClick(c.id) },
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActionChip(modifier: Modifier, glyph: GlyphKind, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun ActionChip(modifier: Modifier, glyph: GlyphKind, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
         modifier
             .clip(RoundedCornerShape(14.dp))
             .background(StarColors.Panel)
             .border(1.dp, StarColors.Line, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Glyph(glyph, tint = if (enabled) StarColors.Violet300 else StarColors.TextMuted, size = 20.dp)
-        Spacer(Modifier.height(5.dp))
+        Glyph(glyph, tint = if (enabled) StarColors.Violet300 else StarColors.TextMuted, size = 19.dp)
+        Spacer(Modifier.height(4.dp))
         Text(label, color = if (enabled) StarColors.TextPrimary else StarColors.TextMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
@@ -161,17 +83,300 @@ fun SmallChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) 
             .background(StarColors.AccentSoft)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
+        maxLines = 1,
     )
 }
 
-/* ============================== 字幕 ============================== */
+private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
+
+/* ============================== 剪辑面板 ============================== */
 
 @Composable
-fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: () -> Unit, toast: (String) -> Unit) {
+fun EditSheetContent(state: EditorState, toast: (String) -> Unit) {
     val p = state.project
+    val segCount = p.segments.size
+    val segIdx = p.segments.indexOfFirst { it.id == state.selectedSegmentId }.let { if (it < 0) 0 else it }
+    val seg = p.segments.getOrNull(segIdx)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionChip(Modifier.weight(1f), GlyphKind.Scissors, "分割") {
+                val before = state.project.segments.size
+                state.splitAtPlayhead()
+                toast(if (state.project.segments.size > before) "已在播放头分割片段" else "播放头太靠近片段边缘，无法分割")
+            }
+            ActionChip(Modifier.weight(1f), GlyphKind.Trash, "删除片段", enabled = segCount > 1) {
+                state.deleteSelectedSegment()
+                toast("已删除片段，可点右上角撤销")
+            }
+            ActionChip(Modifier.weight(1f), GlyphKind.Marker, "打标记") {
+                if (state.duration > 0) {
+                    state.addMarker()
+                    toast("已在播放头打上标记")
+                }
+            }
+        }
+
+        if (seg != null) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("选中片段 ${segIdx + 1} / $segCount", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("${timeShort(seg.start)} → ${timeShort(seg.end)}", color = StarColors.Violet300, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(7.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("修剪", color = StarColors.TextMuted, fontSize = 11.5.sp)
+                    SmallChip("片头到播放头") {
+                        state.trimSelected("left")
+                        toast("已把片段片头修剪到播放头")
+                    }
+                    SmallChip("片尾到播放头") {
+                        state.trimSelected("right")
+                        toast("已把片段片尾修剪到播放头")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("在时间线上直接拖动片段两端的白色手柄也能修剪，松手才记一步撤销。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+
+        // ---------------- 标记 ----------------
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("标记", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+            Spacer(Modifier.width(8.dp))
+            Pill("${p.markers.size} 个", color = StarColors.Amber, background = Color(0x1F9A5C00))
+        }
+        if (p.markers.isEmpty()) {
+            Text("还没有标记。把播放头停到想记住的位置，点上面的「打标记」。", color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+        } else {
+            p.markers.forEachIndexed { i, m ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(StarColors.Panel)
+                        .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
+                        .clickable { state.jumpTo(m.t) }
+                        .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(GlyphKind.Marker, tint = StarColors.Amber, size = 14.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("标记 ${i + 1} · ${timeShort(m.t)}", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).clickable { state.deleteMarker(m.id) },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
+                }
+            }
+        }
+
+        // ---------------- 聚焦点（点击记录 + 手动缩放点） ----------------
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("聚焦点", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+            Spacer(Modifier.width(8.dp))
+            Pill("${p.clicks.count { it.enabled }} / ${p.clicks.size} 参与运镜", color = StarColors.AccentText, background = StarColors.AccentSoft)
+            Spacer(Modifier.weight(1f))
+            SmallChip("＋ 播放头居中点") {
+                if (state.addZoomPointAtPlayhead()) toast("已在播放头加一个居中聚焦点") else toast("当前没有可用画面")
+            }
+        }
+        Text("每个聚焦点会在它的时刻生成一次推近。开关控制是否参与运镜，点一行可跳到那个时刻。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+        if (p.clicks.isEmpty()) {
+            Text(
+                "这个视频还没有点击记录（录制时未开启触控观察，或是导入的视频）。可以点右上角加一个居中聚焦点，或到「运镜」面板里开启「在预览上点选聚焦点」。",
+                color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
+            )
+        } else {
+            p.clicks.forEachIndexed { i, c ->
+                val tl = sourceToTimeline(p.segments, c.t)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(StarColors.Panel)
+                        .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
+                        .clickable { tl?.let { state.jumpTo(it) } }
+                        .padding(start = 9.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(if (c.enabled) StarColors.AccentSoft else Color(0xFFF0F2F6)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("${i + 1}", color = if (c.enabled) StarColors.Violet300 else StarColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                        Text(
+                            if (tl != null) timeShort(tl) else "已剪掉 · 源 ${timeShort(c.t)}",
+                            color = if (tl != null) StarColors.TextPrimary else StarColors.TextMuted,
+                            fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(String.format(Locale.US, "位置 %.0f%% · %.0f%%", c.x * 100, c.y * 100), color = StarColors.TextMuted, fontSize = 10.5.sp)
+                    }
+                    StarSwitch(checked = c.enabled, onCheckedChange = { state.toggleClick(c.id) }, modifier = Modifier.scale(0.78f))
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).clickable { state.deleteClick(c.id) },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/* ============================== 运镜面板 ============================== */
+
+private data class ZoomQuick(val name: String, val sub: String, val scale: Double, val dwell: Double, val easing: String)
+
+private val ZOOM_QUICK = listOf(
+    ZoomQuick("讲解型", "1.8× · 3.2s", 1.8, 3.2, "gentle"),
+    ZoomQuick("教程型", "1.9× · 2.4s", 1.9, 2.4, "silky"),
+    ZoomQuick("快节奏", "2.1× · 1.6s", 2.1, 1.6, "snappy"),
+)
+
+@Composable
+fun MotionSheetContent(
+    state: EditorState,
+    focusMode: Boolean,
+    onToggleFocus: () -> Unit,
+    toast: (String) -> Unit,
+) {
+    val z = state.project.zoom
+    val sessions = buildZoomSessions(state.project.clicks, z)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 14.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
+            SwitchRow(
+                "自动运镜",
+                "点击时推近到焦点，停留后平滑回落",
+                z.enabled,
+                { v -> state.updateZoom { it.copy(enabled = v) } },
+            )
+        }
+        if (!z.enabled) {
+            Text("已关闭：成片保持 1.0× 全局视图，场景画布、点击涟漪与字幕仍然生效。", color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 17.sp)
+        } else {
+            SectionLabel("运镜风格")
+            Segmented(
+                listOf("classic" to "经典推近", "flow" to "流动跟随"),
+                z.mode,
+                { m -> state.updateZoom { it.copy(mode = m) } },
+                Modifier.fillMaxWidth(),
+            )
+            SectionLabel("运镜节奏")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ZOOM_QUICK.forEach { q ->
+                    val active = abs(z.scale - q.scale) < 0.01 && abs(z.dwell - q.dwell) < 0.01 && z.easing == q.easing
+                    Column(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
+                            .clickable { state.updateZoom { it.copy(scale = q.scale, dwell = q.dwell, easing = q.easing) } }
+                            .padding(vertical = 9.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(q.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(q.sub, color = StarColors.TextMuted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+            }
+            SectionLabel("缓动曲线")
+            Segmented(
+                listOf("silky" to "丝滑", "snappy" to "迅捷", "gentle" to "柔和"),
+                z.easing,
+                { e -> state.updateZoom { it.copy(easing = e) } },
+                Modifier.fillMaxWidth(),
+            )
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                LabeledSlider("放大倍率", fmt1(z.scale) + "×", z.scale.toFloat(), 1.2f..3f, { v ->
+                    state.updateZoom { it.copy(scale = v.toDouble()) }
+                })
+                LabeledSlider("停留时长", fmt1(z.dwell) + " 秒", z.dwell.toFloat(), 0.6f..5f, { v ->
+                    state.updateZoom { it.copy(dwell = v.toDouble()) }
+                })
+            }
+        }
+
+        SectionLabel("手动聚焦")
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(StarColors.AccentSoft), contentAlignment = Alignment.Center) {
+                    Glyph(GlyphKind.Focus, tint = StarColors.Violet300, size = 17.dp)
+                }
+                Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                    Text("在预览上点选聚焦点", color = StarColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("打开后在预览画面里点一下，就会在当前时刻落一个聚焦点，自动生成一次推近。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton(
+                    text = if (focusMode) "结束点选" else "开始点选",
+                    onClick = onToggleFocus,
+                    height = 36.dp,
+                    contentColor = if (focusMode) StarColors.AccentText else StarColors.TextPrimary,
+                    leading = { Glyph(GlyphKind.Focus, tint = if (focusMode) StarColors.Violet300 else StarColors.TextSecondary, size = 14.dp) },
+                    modifier = Modifier.weight(1f),
+                )
+                GhostButton(
+                    text = "播放头居中点",
+                    onClick = {
+                        if (state.addZoomPointAtPlayhead()) toast("已在播放头加一个居中聚焦点") else toast("当前没有可用画面")
+                    },
+                    height = 36.dp,
+                    leading = { Glyph(GlyphKind.Plus, tint = StarColors.TextSecondary, size = 14.dp) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        SectionLabel("本片运镜 · ${sessions.size} 次")
+        if (sessions.isEmpty()) {
+            Text(
+                if (z.enabled) "当前没有可用的聚焦点。在预览上点选一个，或在「剪辑」面板里加一个居中聚焦点。" else "自动运镜已关闭，打开后这里会列出每一次推近。",
+                color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
+            )
+        } else {
+            sessions.forEachIndexed { i, s ->
+                val startTl = sourceToTimeline(state.project.segments, s.start)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(StarColors.Panel)
+                        .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
+                        .clickable { startTl?.let { state.jumpTo(it + 0.05) } }
+                        .padding(start = 9.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(StarColors.AccentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("${i + 1}", color = StarColors.Violet300, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                        Text(
+                            if (s.clicks.size > 1) "${s.clicks.size} 次点击连续运镜" else "单次点击推近",
+                            color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            (startTl?.let { timeShort(it) } ?: "--:--") + " · 停留 ${fmt1(z.dwell)}s",
+                            color = StarColors.TextMuted, fontSize = 10.5.sp,
+                        )
+                    }
+                    Text(fmt1(z.scale) + "×", color = StarColors.Violet300, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).clickable {
+                            state.deleteZoomSession(s)
+                            toast("已删除这次运镜")
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/* ============================== 字幕面板 ============================== */
+
+@Composable
+fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: () -> Unit, toast: (String) -> Unit) {
+    val p = state.project
+    val scene = p.scene
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            SmallChip("＋ 在播放头添加") {
+            SmallChip("＋ 播放头添加") {
                 state.addCaptionAtPlayhead()
                 toast("已添加字幕，直接改文字就行")
             }
@@ -180,11 +385,11 @@ fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: 
             SmallChip("导出 SRT", onClick = { if (p.captions.isEmpty()) toast("还没有字幕可以导出") else onExportSrt() })
         }
         if (p.captions.isEmpty()) {
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp), shape = RoundedCornerShape(16.dp)) {
                 Text("还没有字幕", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "把播放头移到想出现字幕的位置，点「＋ 在播放头添加」；主行写中文，副行写英文或译文，两行都会出现在成片里。也可以导入现成的 SRT。",
+                    "把播放头移到想出现字幕的位置，点「＋ 播放头添加」；主行写中文，副行写英文或译文，两行都会出现在成片里。也可以导入现成的 SRT，或在时间线上点字幕条直接定位。",
                     color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
             }
@@ -197,13 +402,18 @@ fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: 
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (selected) StarColors.AccentSoft else StarColors.Panel)
                     .border(1.dp, if (selected) StarColors.Violet400.copy(alpha = 0.75f) else StarColors.Line, RoundedCornerShape(14.dp))
-                    .clickable { state.selectedCaptionId = cap.id }
                     .padding(10.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        state.selectedCaptionId = cap.id
+                        state.jumpTo(cap.start)
+                    },
+                ) {
                     Text("${timeShort(cap.start)} → ${timeShort(cap.end)}", color = StarColors.Violet300, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (selected) {
-                        Text("已选中 · 可对齐播放头", color = StarColors.TextMuted, fontSize = 10.5.sp)
+                        Text("已选中 · 点时间可跳转", color = StarColors.TextMuted, fontSize = 10.5.sp)
                         Spacer(Modifier.width(4.dp))
                     }
                     Box(
@@ -211,9 +421,9 @@ fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: 
                         contentAlignment = Alignment.Center,
                     ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
                 }
-                CaptionField(cap.text, "主行字幕（中文）", true) { state.updateCaption(cap.copy(text = it)) }
-                CaptionField(cap.text2 ?: "", "副行字幕（英文 / 译文，可留空）", false) { state.updateCaption(cap.copy(text2 = it.ifBlank { null })) }
                 if (selected) {
+                    CaptionField(cap.text, "主行字幕（中文）", true) { state.updateCaption(cap.copy(text = it)) }
+                    CaptionField(cap.text2 ?: "", "副行字幕（英文 / 译文，可留空）", false) { state.updateCaption(cap.copy(text2 = it.ifBlank { null })) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 7.dp)) {
                         SmallChip("起点 = 播放头") {
                             val ns = state.t.coerceAtLeast(0.0)
@@ -230,9 +440,44 @@ fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: 
                             } else toast("播放头太靠前，字幕至少要留 0.2 秒")
                         }
                     }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    Text(cap.text.ifBlank { "（空字幕）" }, color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!cap.text2.isNullOrBlank()) {
+                        Text(cap.text2!!, color = StarColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
+
+        SectionLabel("字幕样式")
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            LabeledSlider("字幕字号", fmt1(scene.captionSize), scene.captionSize.toFloat(), 2.4f..7f, { v ->
+                state.updateScene { it.copy(captionSize = v.toDouble()) }
+            })
+            LabeledSlider("字幕底距", fmt1(scene.captionBottom) + "%", scene.captionBottom.toFloat(), 70f..95f, { v ->
+                state.updateScene { it.copy(captionBottom = v.toDouble()) }
+            })
+            LabeledSlider("字幕底框浓度", "${scene.captionBg.roundToInt()}%", scene.captionBg.toFloat(), 0f..100f, { v ->
+                state.updateScene { it.copy(captionBg = v.toDouble()) }
+            })
+            Text("字幕颜色", color = StarColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A").forEach { hex ->
+                    val active = scene.captionColor.equals(hex, ignoreCase = true)
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(hex.toColorInt()))
+                            .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                            .clickable { state.updateScene { it.copy(captionColor = hex) } }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -267,165 +512,134 @@ private fun CaptionField(value: String, placeholder: String, strong: Boolean, on
     }
 }
 
-/* ============================== 画布 ============================== */
+/* ============================== 画布面板 ============================== */
+
+private data class BgPreset(val name: String, val from: String, val to: String, val angle: Double)
+
+private val BACKGROUNDS = listOf(
+    BgPreset("星夜蓝", "#22397D", "#080D1F", 160.0),
+    BgPreset("极光青", "#0C3A56", "#101A3B", 140.0),
+    BgPreset("月白", "#F1F5FF", "#D6E2FA", 160.0),
+    BgPreset("靛紫雾", "#35275F", "#0C0F24", 155.0),
+    BgPreset("墨黑", "#12141C", "#05060B", 180.0),
+    BgPreset("暖栗", "#3D2C2F", "#130E12", 160.0),
+)
+
+private val START_COLORS = listOf("#0B1026", "#22397D", "#2E6BFF", "#35275F", "#0C3A56", "#12141C", "#5B2B3A", "#3D2C2F")
+private val END_COLORS = listOf("#05060B", "#080D1F", "#0C0F24", "#101A3B", "#D6E2FA", "#EDF3FF", "#130E12", "#F4F7FF")
 
 @Composable
-fun SceneTabContent(state: EditorState) {
+fun SceneSheetContent(state: EditorState) {
     val scene = state.project.scene
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionLabel("画布比例")
+        SectionLabel("画幅比例")
         Segmented(
-            listOf("16:9" to "16:9", "9:16" to "9:16", "1:1" to "1:1", "4:3" to "4:3"),
+            listOf("16:9" to "16:9", "9:16" to "9:16", "1:1" to "1:1", "4:3" to "4:3", "21:9" to "21:9"),
             scene.ratio,
             { r -> state.updateScene { it.copy(ratio = r) } },
             Modifier.fillMaxWidth(),
         )
         SectionLabel("场景预设")
-        ScenePresets.all.chunked(2).forEach { row ->
+        ScenePresets.all.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { preset ->
-                    val active = preset.scene == scene
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
-                            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
-                            .clickable { state.applyPreset(preset) }
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(
-                                Brush.linearGradient(listOf(Color(preset.scene.bgFrom.toColorInt()), Color(preset.scene.bgTo.toColorInt())))
-                            )
-                        )
-                        Column(Modifier.padding(start = 8.dp)) {
-                            Text(preset.name, color = StarColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(preset.blurb, color = StarColors.TextMuted, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                    PresetTile(preset, active = preset.scene == scene, onClick = { state.applyPreset(preset) }, modifier = Modifier.weight(1f))
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp)) {
-            LabeledSlider("留白（内边距）", String.format(Locale.US, "%.1f%%", scene.padding), scene.padding.toFloat(), 0f..10f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(padding = nv) }
+
+        SectionLabel("背景")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BACKGROUNDS.forEach { bg ->
+                val active = scene.bgFrom.equals(bg.from, ignoreCase = true) && scene.bgTo.equals(bg.to, ignoreCase = true)
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable {
+                        state.updateScene { it.copy(bgName = bg.name, bgFrom = bg.from, bgTo = bg.to, bgAngle = bg.angle) }
+                    }.padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(bg.from.toColorInt()), Color(bg.to.toColorInt()))))
+                            .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                    )
+                    Text(bg.name, color = if (active) StarColors.AccentText else StarColors.TextMuted, fontSize = 9.5.sp, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+                }
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("自定义渐变", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(scene.bgName, color = StarColors.TextMuted, fontSize = 11.sp)
+            }
+            Text("起始色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+            ColorDots(START_COLORS, scene.bgFrom) { hex -> state.updateScene { it.copy(bgFrom = hex, bgName = "自定义渐变") } }
+            Text("结束色", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+            ColorDots(END_COLORS, scene.bgTo) { hex -> state.updateScene { it.copy(bgTo = hex, bgName = "自定义渐变") } }
+        }
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+            LabeledSlider("留白（内边距）", fmt1(scene.padding) + "%", scene.padding.toFloat(), 0f..10f, { v ->
+                state.updateScene { it.copy(padding = v.toDouble()) }
             })
-            LabeledSlider("圆角", String.format(Locale.US, "%.1f%%", scene.radius), scene.radius.toFloat(), 0f..8f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(radius = nv) }
+            LabeledSlider("圆角", fmt1(scene.radius) + "%", scene.radius.toFloat(), 0f..8f, { v ->
+                state.updateScene { it.copy(radius = v.toDouble()) }
             })
             LabeledSlider("阴影强度", "${scene.shadow.roundToInt()}%", scene.shadow.toFloat(), 0f..90f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(shadow = nv) }
+                state.updateScene { it.copy(shadow = v.toDouble()) }
             })
             LabeledSlider("背景角度", "${scene.bgAngle.roundToInt()}°", scene.bgAngle.toFloat(), 0f..360f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(bgAngle = nv) }
+                state.updateScene { it.copy(bgAngle = v.toDouble()) }
             })
         }
-        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp)) {
-            LabeledSlider("字幕字号", String.format(Locale.US, "%.1f", scene.captionSize), scene.captionSize.toFloat(), 2.4f..7f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(captionSize = nv) }
-            })
-            LabeledSlider("字幕底距", String.format(Locale.US, "%.1f%%", scene.captionBottom), scene.captionBottom.toFloat(), 70f..95f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(captionBottom = nv) }
-            })
-            LabeledSlider("字幕底框浓度", "${scene.captionBg.roundToInt()}%", scene.captionBg.toFloat(), 0f..100f, { v ->
-                val nv = v.toDouble()
-                state.updateScene { it.copy(captionBg = nv) }
-            })
-            Text("字幕颜色", color = StarColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A").forEach { hex ->
-                    val active = scene.captionColor.equals(hex, ignoreCase = true)
-                    Box(
-                        Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(hex.toColorInt()))
-                            .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
-                            .clickable { state.updateScene { it.copy(captionColor = hex) } }
-                    )
-                }
-            }
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
             SwitchRow(
                 "显示点击涟漪",
-                "在点击位置绘制星环，焦点更醒目",
+                "在聚焦点位置绘制星环，焦点更醒目",
                 scene.showClicks,
                 { v -> state.updateScene { it.copy(showClicks = v) } },
-                modifier = Modifier.padding(top = 4.dp),
             )
         }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
-/* ============================== 运镜 ============================== */
+@Composable
+private fun PresetTile(preset: ScenePreset, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(9.dp))
+                .background(Brush.linearGradient(listOf(Color(preset.scene.bgFrom.toColorInt()), Color(preset.scene.bgTo.toColorInt())))),
+            contentAlignment = Alignment.Center,
+        ) {
+            val rw = when (preset.scene.ratio) { "9:16" -> 0.34f; "1:1" -> 0.55f; "4:3" -> 0.66f; "21:9" -> 0.86f; else -> 0.74f }
+            Box(
+                Modifier.fillMaxWidth(rw).fillMaxHeight(0.62f).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.94f))
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(preset.name, color = if (active) StarColors.AccentText else StarColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
 
 @Composable
-fun MotionTabContent(state: EditorState) {
-    val z = state.project.zoom
-    val enabledCount = state.project.clicks.count { it.enabled }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
-            SwitchRow(
-                "自动运镜",
-                "由每次点击驱动：推近 → 停留 → 平滑回落",
-                z.enabled,
-                { v -> state.updateZoom { it.copy(enabled = v) } },
+private fun ColorDots(colors: List<String>, selected: String, onPick: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        colors.forEach { hex ->
+            val active = selected.equals(hex, ignoreCase = true)
+            Box(
+                Modifier.size(26.dp).clip(CircleShape).background(Color(hex.toColorInt()))
+                    .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                    .clickable { onPick(hex) }
             )
-            if (!z.enabled) {
-                Text(
-                    "已关闭：成片保持 1.0× 全局视图，场景画布、点击涟漪与字幕仍然生效。",
-                    color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
-                )
-            }
-        }
-        if (z.enabled) {
-            SectionLabel("运镜风格")
-            Segmented(
-                listOf("classic" to "经典推近", "flow" to "流动跟随"),
-                z.mode,
-                { m -> state.updateZoom { it.copy(mode = m) } },
-                Modifier.fillMaxWidth(),
-            )
-            SectionLabel("缓动曲线")
-            Segmented(
-                listOf("silky" to "丝滑", "snappy" to "迅捷", "gentle" to "柔和"),
-                z.easing,
-                { e -> state.updateZoom { it.copy(easing = e) } },
-                Modifier.fillMaxWidth(),
-            )
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp)) {
-                LabeledSlider("放大倍率", String.format(Locale.US, "%.1f×", z.scale), z.scale.toFloat(), 1.2f..3f, { v ->
-                    val nv = v.toDouble()
-                    state.updateZoom { it.copy(scale = nv) }
-                })
-                LabeledSlider("停留时长", String.format(Locale.US, "%.1f 秒", z.dwell), z.dwell.toFloat(), 0.6f..5f, { v ->
-                    val nv = v.toDouble()
-                    state.updateZoom { it.copy(dwell = nv) }
-                })
-            }
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), color = StarColors.AccentSoft) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(GlyphKind.Sparkle, tint = StarColors.Violet300, size = 16.dp, filled = true)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (enabledCount == 0) {
-                            "当前没有启用中的点击记录。录屏时开启「点击自动运镜」即可自动生成；也可以在「剪辑」页查看已有记录。"
-                        } else {
-                            "共 $enabledCount 个点击参与运镜，可在「剪辑」页逐个开关或删除；「流动跟随」会在推近基础上略微加深镜头。"
-                        },
-                        color = StarColors.TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
-                    )
-                }
-            }
         }
     }
 }

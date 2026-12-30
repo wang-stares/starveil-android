@@ -1,121 +1,473 @@
 package cn.wangstares.starveil.ui
 
+import android.graphics.Paint
+import android.graphics.RectF
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import cn.wangstares.starveil.core.clamp
+import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.core.timelineStarts
+import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.editor.EditorState
-import cn.wangstares.starveil.ui.components.StarSlider
+import cn.wangstares.starveil.editor.sourceToTimeline
+import cn.wangstares.starveil.ui.components.Pill
 import cn.wangstares.starveil.ui.theme.StarColors
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
-/** 拖动条 + 多轨时间线（片段 / 字幕 / 点击 / 标记 / 播放头）。 */
+private val RULER_H = 22.dp
+private val MAIN_H = 58.dp
+private val CAP_H = 16.dp
+private val EVENT_H = 14.dp
+private val TRACK_GAP = 5.dp
+private val TIMELINE_H = 122.dp
+
+/**
+ * 剪映式时间线：播放头固定在正中，轨道从手指下面滑过——
+ *  · 单指左右拖 = 搓动播放头（拖动时间线）
+ *  · 双指捏合 = 缩放时间刻度
+ *  · 轻点片段 = 选中并跳到该处；轻点字幕条 = 选中并打开字幕面板
+ *  · 选中片段后，左右白色手柄可直接拖动修剪片头 / 片尾
+ *  · 轻点事件轨的圆点 = 跳到对应的运镜
+ */
 @Composable
-fun TimelineScrubber(state: EditorState, modifier: Modifier = Modifier) {
-    val duration = state.duration.coerceAtLeast(0.1)
-    Column(modifier.fillMaxWidth()) {
-        StarSlider(
-            value = state.t.toFloat().coerceIn(0f, duration.toFloat()),
-            onValueChange = {
-                state.playing = false
-                state.seekTo(it.toDouble())
-            },
-            range = 0f..duration.toFloat(),
-            modifier = Modifier.fillMaxWidth().height(30.dp),
-        )
-        TimelineCanvas(state, Modifier.fillMaxWidth().height(58.dp))
+fun EditorTimeline(
+    state: EditorState,
+    videoPath: String,
+    assetAspect: Float,
+    pps: Float,
+    onPpsChange: (Float) -> Unit,
+    onEditCaption: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val project = state.project
+    val assetDuration = project.asset.duration
+    val frames = rememberFilmstrip(videoPath, assetDuration, 56)
+    val ppsNow by rememberUpdatedState(pps)
+    val ppsCb by rememberUpdatedState(onPpsChange)
+    val editCb by rememberUpdatedState(onEditCaption)
+    var hint by remember { mutableStateOf<String?>(null) }
+    val bmpPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    val textPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 26f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        }
+    }
+
+    Box(modifier.fillMaxWidth().height(TIMELINE_H)) {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(TIMELINE_H)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val w = size.width.toFloat()
+                        val cx = w / 2f
+                        val rulerPx = RULER_H.toPx()
+                        val mainTop = rulerPx
+                        val mainHpx = MAIN_H.toPx()
+                        val mainBottom = mainTop + mainHpx
+                        val capTop = mainBottom + TRACK_GAP.toPx()
+                        val capHpx = CAP_H.toPx()
+                        val capBottom = capTop + capHpx
+                        val evTop = capBottom + TRACK_GAP.toPx()
+                        val evBottom = evTop + EVENT_H.toPx()
+                        val slop = 6.dp.toPx()
+                        val handlePx = 22.dp.toPx()
+
+                        val p0 = state.project
+                        val pps0 = ppsNow
+                        val t0 = state.t
+
+                        // 命中测试：是否抓住了选中片段的左 / 右手柄
+                        var mode = 0
+                        val selId = state.selectedSegmentId
+                        val selIdx = p0.segments.indexOfFirst { it.id == selId }
+                        val selSeg = p0.segments.getOrNull(selIdx)
+                        if (selSeg != null && down.position.y in mainTop..mainBottom) {
+                            val starts = timelineStarts(p0.segments)
+                            val sx0 = cx + ((starts[selIdx] - t0) * pps0).toFloat()
+                            val sx1 = cx + ((starts[selIdx] + (selSeg.end - selSeg.start) - t0) * pps0).toFloat()
+                            if (abs(down.position.x - sx0) <= handlePx) mode = 1
+                            else if (abs(down.position.x - sx1) <= handlePx) mode = 2
+                            if (mode != 0) state.beginGestureEdit()
+                        }
+
+                        var totalDx = 0f
+                        var moved = false
+                        var multi = false
+                        var pinchBaseDist = 0f
+                        var pinchBasePps = pps0
+
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val pressed = ev.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                multi = true
+                                if (mode == 1 || mode == 2) {
+                                    state.cancelGestureEdit()
+                                    mode = 0
+                                    hint = null
+                                }
+                                val a = pressed[0].position
+                                val b = pressed[1].position
+                                val d = hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat()
+                                if (pinchBaseDist == 0f) {
+                                    pinchBaseDist = d
+                                    pinchBasePps = ppsNow
+                                } else if (d > 1f) {
+                                    ppsCb((pinchBasePps * d / pinchBaseDist).coerceIn(14f, 280f))
+                                }
+                                pressed.forEach { it.consume() }
+                                continue
+                            }
+                            val ch = pressed[0]
+                            val dx = ch.position.x - ch.previousPosition.x
+                            if (!moved && hypot((ch.position.x - down.position.x).toDouble(), (ch.position.y - down.position.y).toDouble()) > slop) {
+                                moved = true
+                            }
+                            when (mode) {
+                                1 -> {
+                                    totalDx += dx
+                                    if (selSeg != null) {
+                                        val delta = (totalDx / ppsNow).toDouble()
+                                        val ns = (selSeg.start + delta).coerceIn(0.0, selSeg.end - 0.25)
+                                        state.gestureEdit { p ->
+                                            p.copy(segments = p.segments.map { if (it.id == selSeg.id) it.copy(start = ns) else it })
+                                        }
+                                        hint = "片头 ${timeShort(ns)}"
+                                    }
+                                    ch.consume()
+                                }
+                                2 -> {
+                                    totalDx += dx
+                                    if (selSeg != null) {
+                                        val delta = (totalDx / ppsNow).toDouble()
+                                        val maxEnd = max(selSeg.start + 0.25, state.project.asset.duration)
+                                        val ne = (selSeg.end + delta).coerceIn(selSeg.start + 0.25, maxEnd)
+                                        state.gestureEdit { p ->
+                                            p.copy(segments = p.segments.map { if (it.id == selSeg.id) it.copy(end = ne) else it })
+                                        }
+                                        hint = "片尾 ${timeShort(ne)}"
+                                    }
+                                    ch.consume()
+                                }
+                                else -> {
+                                    if (moved) {
+                                        totalDx += dx
+                                        state.playing = false
+                                        state.seekTo((t0 - totalDx / ppsNow).toDouble())
+                                        ch.consume()
+                                    }
+                                }
+                            }
+                        }
+
+                        if (mode == 1 || mode == 2) {
+                            state.endGestureEdit()
+                            hint = null
+                        }
+
+                        if (!moved && !multi) {
+                            val x = down.position.x
+                            val y = down.position.y
+                            val tt = t0 + (x - cx) / pps0
+                            val p = state.project
+                            when {
+                                y in capTop..capBottom -> {
+                                    val cap = p.captions.firstOrNull { tt >= it.start && tt <= it.end }
+                                    state.playing = false
+                                    if (cap != null) {
+                                        state.selectedCaptionId = cap.id
+                                        state.seekTo(cap.start)
+                                        editCb()
+                                    } else {
+                                        state.seekTo(tt.coerceIn(0.0, state.duration))
+                                    }
+                                }
+                                y in evTop..evBottom -> {
+                                    var bestTl: Double? = null
+                                    var bestD = (20.dp.toPx() / pps0).toDouble()
+                                    p.clicks.forEach { c ->
+                                        val tl = sourceToTimeline(p.segments, c.t) ?: return@forEach
+                                        val d = abs(tl - tt)
+                                        if (d < bestD) {
+                                            bestD = d
+                                            bestTl = tl
+                                        }
+                                    }
+                                    state.playing = false
+                                    state.seekTo((bestTl ?: tt).coerceIn(0.0, state.duration))
+                                }
+                                else -> {
+                                    state.playing = false
+                                    if (y in mainTop..mainBottom) {
+                                        val hit = timelineToSource(p.segments, tt)
+                                        if (hit != null) state.selectedSegmentId = hit.segmentId
+                                    }
+                                    state.seekTo(tt.coerceIn(0.0, state.duration))
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val proj = state.project
+            val tNow = state.t
+            val ppsF = pps
+            fun xOf(tt: Double): Float = cx + ((tt - tNow) * ppsF).toFloat()
+
+            val rulerPx = RULER_H.toPx()
+            val mainTop = rulerPx
+            val mainHpx = MAIN_H.toPx()
+            val mainBottom = mainTop + mainHpx
+            val capTop = mainBottom + TRACK_GAP.toPx()
+            val capHpx = CAP_H.toPx()
+            val capBottom = capTop + capHpx
+            val evTop = capBottom + TRACK_GAP.toPx()
+            val evHpx = EVENT_H.toPx()
+            val evBottom = evTop + evHpx
+            val trackRadius = 10.dp.toPx()
+            val lineColor = Color(0x14181816)
+
+            /* ---------------- 刻度尺 ---------------- */
+            drawLine(Color(0x1F181816), Offset(0f, rulerPx - 0.5.dp.toPx()), Offset(w, rulerPx - 0.5.dp.toPx()), 1.dp.toPx())
+            val steps = floatArrayOf(0.2f, 0.5f, 1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f, 300f, 600f)
+            val minLabel = 44.dp.toPx()
+            val step = steps.firstOrNull { it * ppsF >= minLabel } ?: 900f
+            val tLeft = (tNow + (0f - cx) / ppsF).toFloat()
+            val tRight = (tNow + (w - cx) / ppsF).toFloat()
+            textPaint.color = 0xFF9A9DAA.toInt()
+            textPaint.textSize = 9.5.sp.toPx()
+            run {
+                var k = floor(max(0f, tLeft) / step).toInt()
+                while (k * step <= tRight) {
+                    val tt = k * step
+                    val x = xOf(tt.toDouble())
+                    if (x >= -2f && x <= w + 2f) {
+                        drawLine(Color(0x33181816), Offset(x, rulerPx - 6.dp.toPx()), Offset(x, rulerPx - 1.dp.toPx()), 1.dp.toPx())
+                        val label = if (step < 1f) String.format(Locale.US, "%02d:%04.1f", (tt / 60).toInt(), tt % 60)
+                        else String.format(Locale.US, "%02d:%02d", (tt / 60).toInt(), (tt % 60).toInt())
+                        drawContext.canvas.nativeCanvas.drawText(label, x + 3.dp.toPx(), rulerPx - 8.dp.toPx(), textPaint)
+                    }
+                    k++
+                }
+            }
+
+            /* ---------------- 轨道底板 ---------------- */
+            fun trackBg(top: Float, hh: Float) {
+                drawRoundRect(Color.White, Offset(0f, top), Size(w, hh), CornerRadius(trackRadius))
+                drawRoundRect(lineColor, Offset(0.5f, top + 0.5f), Size(w - 1f, hh - 1f), CornerRadius(trackRadius), style = Stroke(1.dp.toPx()))
+            }
+            trackBg(mainTop, mainHpx)
+            trackBg(capTop, capHpx)
+            trackBg(evTop, evHpx)
+
+            /* ---------------- 主轨：胶片缩略图 ---------------- */
+            val starts = timelineStarts(proj.segments)
+            val padY = 2.dp.toPx()
+            proj.segments.forEachIndexed { i, seg ->
+                val len = max(0.0, seg.end - seg.start)
+                if (len <= 0.0) return@forEachIndexed
+                val x0 = xOf(starts[i])
+                val x1 = xOf(starts[i] + len)
+                if (x1 < -4f || x0 > w + 4f) return@forEachIndexed
+                val left = x0 + 1.5.dp.toPx()
+                val right = x1 - 1.5.dp.toPx()
+                if (right - left < 3f) {
+                    drawLine(StarColors.Violet500, Offset((left + right) / 2f, mainTop + 6.dp.toPx()), Offset((left + right) / 2f, mainBottom - 6.dp.toPx()), 2.dp.toPx())
+                    return@forEachIndexed
+                }
+                val top = mainTop + padY
+                val bottom = mainBottom - padY
+                val segClip = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            rect = Rect(left, top, right, bottom),
+                            cornerRadius = CornerRadius(7.dp.toPx()),
+                        )
+                    )
+                }
+                clipPath(segClip) {
+                    drawRect(Color(0xFFDDE6F8), Offset(left, top), Size(right - left, bottom - top))
+                    if (frames.isNotEmpty() && assetDuration > 0.05) {
+                        val bucketDur = assetDuration / frames.size
+                        val firstBucket = floor(seg.start / bucketDur).toInt().coerceIn(0, frames.size - 1)
+                        val lastBucket = floor((seg.end - 1e-6) / bucketDur).toInt().coerceIn(0, frames.size - 1)
+                        val tileW = (mainHpx * assetAspect).coerceIn(mainHpx * 0.55f, mainHpx * 1.9f)
+                        for (b in firstBucket..lastBucket) {
+                            val bStart = b * bucketDur
+                            val bEnd = (b + 1) * bucketDur
+                            val tlA = starts[i] + (max(seg.start, bStart) - seg.start)
+                            val tlB = starts[i] + (min(seg.end, bEnd) - seg.start)
+                            val bx0 = max(left, xOf(tlA))
+                            val bx1 = min(right, xOf(tlB))
+                            if (bx1 - bx0 < 0.5f) continue
+                            val img = frames.getOrNull(b) ?: continue
+                            val bmp = img.asAndroidBitmap()
+                            clipRect(bx0, top, bx1, bottom) {
+                                var xx = bx0
+                                val dst = RectF()
+                                while (xx < bx1) {
+                                    dst.set(xx, top, xx + tileW, bottom)
+                                    drawContext.canvas.nativeCanvas.drawBitmap(bmp, null, dst, bmpPaint)
+                                    xx += tileW
+                                }
+                            }
+                        }
+                    }
+                }
+                // 选中态：蓝色描边 + 白色左右手柄
+                if (seg.id == state.selectedSegmentId) {
+                    drawRoundRect(
+                        StarColors.Violet500, Offset(left, mainTop + 1.5.dp.toPx()),
+                        Size(right - left, mainHpx - 3.dp.toPx()), CornerRadius(8.dp.toPx()), style = Stroke(2.dp.toPx()),
+                    )
+                    val hw = 7.dp.toPx()
+                    val hh = mainHpx - 2.dp.toPx()
+                    val hy = mainTop + 1.dp.toPx()
+                    for (ex in floatArrayOf(left, right)) {
+                        drawRoundRect(Color.White, Offset(ex - hw / 2, hy), Size(hw, hh), CornerRadius(hw / 2))
+                        drawRoundRect(StarColors.Violet500, Offset(ex - hw / 2, hy), Size(hw, hh), CornerRadius(hw / 2), style = Stroke(1.5.dp.toPx()))
+                        drawRoundRect(
+                            StarColors.Violet500.copy(alpha = 0.55f),
+                            Offset(ex - 1.dp.toPx(), hy + hh * 0.28f), Size(2.dp.toPx(), hh * 0.44f), CornerRadius(1.dp.toPx()),
+                        )
+                    }
+                }
+            }
+
+            /* ---------------- 字幕轨 ---------------- */
+            proj.captions.forEach { cap ->
+                val x0 = xOf(cap.start)
+                val x1 = xOf(cap.end)
+                if (x1 < -4f || x0 > w + 4f) return@forEach
+                val sel = cap.id == state.selectedCaptionId
+                val barTop = capTop + 3.dp.toPx()
+                val barH = capHpx - 6.dp.toPx()
+                drawRoundRect(
+                    if (sel) StarColors.Moon else StarColors.Moon.copy(alpha = 0.55f),
+                    Offset(x0, barTop), Size(max(3.dp.toPx(), x1 - x0), barH), CornerRadius(4.dp.toPx()),
+                )
+                if (sel) {
+                    drawRoundRect(
+                        StarColors.Violet500, Offset(x0, barTop), Size(max(3.dp.toPx(), x1 - x0), barH), CornerRadius(4.dp.toPx()),
+                        style = Stroke(1.5.dp.toPx()),
+                    )
+                }
+            }
+
+            /* ---------------- 事件轨：运镜区间 + 聚焦点 + 标记 ---------------- */
+            val sessions = buildZoomSessions(proj.clicks, proj.zoom)
+            sessions.forEach { s ->
+                val tlStart = sourceToTimeline(proj.segments, s.start) ?: return@forEach
+                val tlEnd = tlStart + (s.end - s.start)
+                val x0 = xOf(tlStart)
+                val x1 = xOf(tlEnd)
+                if (x1 < -4f || x0 > w + 4f) return@forEach
+                drawRoundRect(
+                    Color(0x262E6BFF), Offset(x0, evTop + 3.dp.toPx()),
+                    Size(max(3.dp.toPx(), x1 - x0), evHpx - 6.dp.toPx()), CornerRadius(4.dp.toPx()),
+                )
+            }
+            proj.clicks.forEach { c ->
+                val tl = sourceToTimeline(proj.segments, c.t) ?: return@forEach
+                val x = xOf(tl)
+                if (x < -6f || x > w + 6f) return@forEach
+                val cy = evTop + evHpx / 2f
+                if (c.enabled) {
+                    drawCircle(StarColors.Violet500, radius = 3.4.dp.toPx(), center = Offset(x, cy))
+                    drawCircle(Color.White, radius = 1.2.dp.toPx(), center = Offset(x, cy))
+                } else {
+                    drawCircle(Color(0xFFB7BDCB), radius = 2.4.dp.toPx(), center = Offset(x, cy))
+                }
+            }
+            proj.markers.forEach { m ->
+                val x = xOf(m.t)
+                if (x < -8f || x > w + 8f) return@forEach
+                val y = evTop + 2.dp.toPx()
+                val path = Path().apply {
+                    moveTo(x, y)
+                    lineTo(x + 7.dp.toPx(), y + 5.dp.toPx())
+                    lineTo(x, y + 10.dp.toPx())
+                    close()
+                }
+                drawPath(path, StarColors.Amber)
+                drawLine(StarColors.Amber, Offset(x, y), Offset(x, evBottom - 1.dp.toPx()), 1.4.dp.toPx())
+            }
+
+            /* ---------------- 固定播放头 ---------------- */
+            val px = cx
+            val linePx = StarColors.Violet500
+            drawLine(linePx, Offset(px, 10.dp.toPx()), Offset(px, h - 1.dp.toPx()), 1.8.dp.toPx())
+            val knobW = 14.dp.toPx()
+            val knobH = 17.dp.toPx()
+            drawRoundRect(Color.White, Offset(px - knobW / 2, 1.dp.toPx()), Size(knobW, knobH), CornerRadius(5.dp.toPx()))
+            drawRoundRect(linePx, Offset(px - knobW / 2, 1.dp.toPx()), Size(knobW, knobH), CornerRadius(5.dp.toPx()), style = Stroke(1.8.dp.toPx()))
+            drawCircle(linePx, radius = 2.2.dp.toPx(), center = Offset(px, 1.dp.toPx() + knobH / 2f))
+        }
+
+        if (hint != null) {
+            Pill(
+                text = hint!!,
+                color = StarColors.AccentText,
+                background = Color(0xF2FFFFFF),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 26.dp),
+            )
+        }
     }
 }
 
-@Composable
-private fun TimelineCanvas(state: EditorState, modifier: Modifier = Modifier) {
-    val project = state.project
-    val duration = state.duration.coerceAtLeast(0.1)
-    Canvas(
-        modifier
-            .pointerInput(duration) {
-                detectTapGestures { o -> state.playing = false; state.seekTo(o.x / size.width * duration) }
-            }
-            .pointerInput(duration) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    state.playing = false
-                    state.seekTo(change.position.x / size.width * duration)
-                }
-            }
-    ) {
-        val w = size.width
-        val h = size.height
-        // 轨道底板
-        drawRoundRect(Color(0xFFE9ECF2), Offset.Zero, Size(w, h), CornerRadius(14.dp.toPx()))
-        val top = 6.dp.toPx()
-        val trackH = h - 22.dp.toPx()
-        val starts = timelineStarts(project.segments)
+/** 时间码：mm:ss.d，剪辑台通用。 */
+fun timeShort(t: Double): String {
+    val safe = t.coerceAtLeast(0.0)
+    val m = (safe / 60).toInt()
+    val s = safe - m * 60
+    return String.format(Locale.US, "%02d:%04.1f", m, s)
+}
 
-        // 片段块
-        project.segments.forEachIndexed { i, seg ->
-            val len = max(0.0, seg.end - seg.start)
-            val x0 = (starts[i] / duration * w).toFloat()
-            val x1 = ((starts[i] + len) / duration * w).toFloat()
-            val bw = (x1 - x0).coerceAtLeast(2f)
-            val selected = seg.id == state.selectedSegmentId
-            val base = if (i % 2 == 0) Color(0xFF2E6BFF) else Color(0xFF5B8BFF)
-            drawRoundRect(base.copy(alpha = if (selected) 0.96f else 0.66f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()))
-            if (selected) {
-                drawRoundRect(Color.White.copy(alpha = 0.95f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()), style = Stroke(1.6f))
-            }
-        }
-
-        // 字幕条（底部月银条）
-        val capTop = top + trackH - 7.dp.toPx()
-        project.captions.forEach { cap ->
-            val x0 = (clamp(cap.start / duration, 0.0, 1.0) * w).toFloat()
-            val x1 = (clamp(cap.end / duration, 0.0, 1.0) * w).toFloat()
-            val sel = cap.id == state.selectedCaptionId
-            drawRoundRect(
-                if (sel) StarColors.Moon else StarColors.Moon.copy(alpha = 0.68f),
-                Offset(x0, capTop + 2f), Size((x1 - x0).coerceAtLeast(2f), 3.5.dp.toPx()), CornerRadius(2.dp.toPx())
-            )
-        }
-
-        // 点击点（顶部星点）
-        project.clicks.forEach { c ->
-            if (!c.enabled) return@forEach
-            val x = (clamp(c.t / duration, 0.0, 1.0) * w).toFloat()
-            drawCircle(StarColors.Violet300, radius = 3.dp.toPx(), center = Offset(x, top + 6.dp.toPx()))
-        }
-
-        // 标记（琥珀小旗）
-        project.markers.forEach { m ->
-            val x = (clamp(m.t / duration, 0.0, 1.0) * w).toFloat()
-            val y = top + 1.dp.toPx()
-            val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x + 7.dp.toPx(), y + 5.dp.toPx())
-                lineTo(x, y + 10.dp.toPx())
-                close()
-            }
-            drawPath(path, StarColors.Amber)
-        }
-
-        // 播放头
-        val px = (clamp(state.t / duration, 0.0, 1.0) * w).toFloat()
-        drawLine(StarColors.Violet500, Offset(px, 2.dp.toPx()), Offset(px, h - 2.dp.toPx()), strokeWidth = 2.dp.toPx())
-        drawCircle(StarColors.Violet500, radius = 5.5.dp.toPx(), center = Offset(px, 4.dp.toPx()))
-        drawCircle(Color.White, radius = 2.4.dp.toPx(), center = Offset(px, 4.dp.toPx()))
-    }
+/** 画布比例字符串 → 宽高比。 */
+fun ratioAspect(ratio: String): Float = when (ratio) {
+    "9:16" -> 9f / 16f
+    "1:1" -> 1f
+    "4:3" -> 4f / 3f
+    "21:9" -> 21f / 9f
+    else -> 16f / 9f
 }
