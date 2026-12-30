@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -12,6 +14,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import cn.wangstares.starveil.core.ColorGrade
 import cn.wangstares.starveil.core.StageLayout
 import cn.wangstares.starveil.core.VisibleRect
 import cn.wangstares.starveil.core.clamp
@@ -48,6 +51,9 @@ class FrameRenderer(
     val layout: StageLayout
     private val bg: Bitmap
     private val contentPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val gradePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorGrade.matrix(scene)?.let { ColorMatrixColorFilter(ColorMatrix(it)) }
+    }
     private val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -126,7 +132,15 @@ class FrameRenderer(
             )
             dstRect.set(l.x.toFloat(), l.y.toFloat(), (l.x + l.w).toFloat(), (l.y + l.h).toFloat())
             matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
-            canvas.drawBitmap(source, matrix, contentPaint)
+            if (scene.flipH || scene.flipV) {
+                matrix.postScale(
+                    if (scene.flipH) -1f else 1f,
+                    if (scene.flipV) -1f else 1f,
+                    dstRect.centerX(),
+                    dstRect.centerY(),
+                )
+            }
+            canvas.drawBitmap(source, matrix, gradePaint)
             drawContentEffects(canvas, srcT, vis, l)
             canvas.restore()
         }

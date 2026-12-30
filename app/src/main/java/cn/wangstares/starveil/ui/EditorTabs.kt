@@ -623,7 +623,11 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 .onFailure { toast(it.message ?: "导入背景图片失败") }
         }
     }
-    val sceneKey = scene.copy(bgImage = "")
+    val sceneKey = scene.copy(
+        bgImage = "", filterId = "none",
+        brightness = 0.0, contrast = 0.0, saturation = 0.0, hue = 0.0,
+        flipH = false, flipV = false,
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("画幅比例")
@@ -671,6 +675,31 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
             Spacer(Modifier.height(6.dp))
         }
 
+        SectionLabel("画面方向")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("水平镜像" to scene.flipH, "垂直翻转" to scene.flipV).forEachIndexed { idx, (label, on) ->
+                Box(
+                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (on) StarColors.AccentSoft else StarColors.Panel)
+                        .border(1.dp, if (on) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(12.dp))
+                        .clickable {
+                            state.updateScene {
+                                if (idx == 0) it.copy(flipH = !it.flipH) else it.copy(flipV = !it.flipV)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (on) StarColors.AccentText else StarColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("场景预设", Modifier.weight(1f))
             Text("我的预设 ${userPresets.size}", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(end = 8.dp))
@@ -679,7 +708,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
         ScenePresets.all.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { preset ->
-                    PresetTile(preset, active = preset.scene.copy(bgImage = "") == sceneKey, onClick = {
+                    PresetTile(preset, active = preset.scene.copy(bgImage = "", filterId = "none", brightness = 0.0, contrast = 0.0, saturation = 0.0, hue = 0.0, flipH = false, flipV = false) == sceneKey, onClick = {
                         state.applyPreset(preset)
                         toast("已套用「${preset.name}」")
                     }, modifier = Modifier.weight(1f))
@@ -699,7 +728,7 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { preset ->
                         PresetTile(
-                            preset, active = preset.scene.copy(bgImage = "") == sceneKey,
+                            preset, active = preset.scene.copy(bgImage = "", filterId = "none", brightness = 0.0, contrast = 0.0, saturation = 0.0, hue = 0.0, flipH = false, flipV = false) == sceneKey,
                             onClick = {
                                 state.applyPreset(preset)
                                 toast("已套用「${preset.name}」")

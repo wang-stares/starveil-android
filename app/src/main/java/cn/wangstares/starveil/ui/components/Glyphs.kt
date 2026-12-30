@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -177,6 +177,14 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
             drawRoundRect(tint, p(0.14f, 0.22f), Size(w * 0.72f, h * 0.56f), CornerRadius(w * 0.1f), style = stroke)
             drawLine(tint, p(0.34f, 0.32f), p(0.34f, 0.68f), sw * 0.8f, StrokeCap.Round)
             drawLine(tint, p(0.34f, 0.68f), p(0.72f, 0.68f), sw * 0.8f, StrokeCap.Round)
+        }
+        GlyphKind.Palette -> {
+            // 调色盘：圆形盘面 + 三颗色点 + 拇指缺口
+            drawCircle(tint, radius = w * 0.34f, center = p(0.5f, 0.5f), style = stroke)
+            drawCircle(tint, radius = w * 0.052f, center = p(0.36f, 0.39f))
+            drawCircle(tint, radius = w * 0.052f, center = p(0.58f, 0.32f))
+            drawCircle(tint, radius = w * 0.052f, center = p(0.68f, 0.52f))
+            drawCircle(tint, radius = w * 0.075f, center = p(0.43f, 0.64f), style = stroke)
         }
         GlyphKind.Pencil -> {
             // 铅笔：斜向笔身 + 笔尖短线 + 底部落笔线

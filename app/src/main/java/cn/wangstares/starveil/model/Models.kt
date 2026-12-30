@@ -64,6 +64,15 @@ data class Scene(
     val vignette: Double = 0.0,
     val grain: Double = 0.0,
     val spotlight: Double = 0.0,
+    /** 调色滤镜预设 id（none / clear / warm / cool / film / vivid / mono / dusk） */
+    val filterId: String = "none",
+    val brightness: Double = 0.0,
+    val contrast: Double = 0.0,
+    val saturation: Double = 0.0,
+    val hue: Double = 0.0,
+    /** 画面水平镜像 / 垂直翻转（剪映式基础变换） */
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
 )
 
 @Serializable

@@ -46,7 +46,11 @@ object UserPresets {
         return ScenePreset(
             id = cn.wangstares.starveil.model.Ids.new("upre"),
             name = candidate,
-            scene = scene.copy(bgImage = ""),
+            scene = scene.copy(
+                bgImage = "", filterId = "none",
+                brightness = 0.0, contrast = 0.0, saturation = 0.0, hue = 0.0,
+                flipH = false, flipV = false,
+            ),
             blurb = "我的画布",
         )
     }

@@ -217,8 +217,21 @@ class EditorState(val store: ProjectStore, initial: Project) {
     }
 
     fun applyPreset(preset: ScenePreset) {
-        // 预设只切换风格，不覆盖当前工程已选的背景图片
-        mutate { p -> p.copy(scene = preset.scene.copy(bgImage = p.scene.bgImage)) }
+        // 预设只切换画布风格，不覆盖当前工程已选的背景图片与调色参数
+        mutate { p ->
+            p.copy(
+                scene = preset.scene.copy(
+                    bgImage = p.scene.bgImage,
+                    filterId = p.scene.filterId,
+                    brightness = p.scene.brightness,
+                    contrast = p.scene.contrast,
+                    saturation = p.scene.saturation,
+                    hue = p.scene.hue,
+                    flipH = p.scene.flipH,
+                    flipV = p.scene.flipV,
+                )
+            )
+        }
     }
 
     fun updateZoom(block: (ZoomStyle) -> ZoomStyle) {
