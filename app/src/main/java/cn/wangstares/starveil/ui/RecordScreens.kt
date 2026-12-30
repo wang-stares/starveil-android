@@ -30,10 +30,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,7 +72,6 @@ import cn.wangstares.starveil.ui.components.IconCircleButton
 import cn.wangstares.starveil.ui.components.Pill
 import cn.wangstares.starveil.ui.components.SectionLabel
 import cn.wangstares.starveil.ui.components.FpsPicker
-import cn.wangstares.starveil.ui.components.StarSwitch
 import cn.wangstares.starveil.ui.components.StarVeilBackground
 import cn.wangstares.starveil.ui.components.SwitchRow
 import cn.wangstares.starveil.ui.components.ToastPill
@@ -82,6 +79,10 @@ import cn.wangstares.starveil.ui.theme.StarColors
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+/**
+ * 新建录制页（v0.8）：参数都在一屏内，不需要上下滚动。
+ * 工程名称、触控观察说明与录制须知收进右上角「选项」二级面板。
+ */
 @Composable
 fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
     val ctx = LocalContext.current
@@ -91,9 +92,12 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
     var clicks by remember { mutableStateOf(TouchAccessibilityService.isSupported()) }
     var accessibilityOn by remember { mutableStateOf(TouchAccessibilityService.isEnabled(ctx)) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var showOptions by remember { mutableStateOf(false) }
 
     val recording by RecorderController.recording.collectAsState()
     val errorMsg by RecorderController.errorMessage.collectAsState()
+    val clickSupported = TouchAccessibilityService.isSupported()
+    val clickActive = clicks && clickSupported
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -132,7 +136,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                 putExtra(ScreenRecordService.EXTRA_NAME, name)
                 putExtra(ScreenRecordService.EXTRA_FPS, fps)
                 putExtra(ScreenRecordService.EXTRA_MIC, mic)
-                putExtra(ScreenRecordService.EXTRA_CLICKS, clicks && TouchAccessibilityService.isSupported())
+                putExtra(ScreenRecordService.EXTRA_CLICKS, clickActive)
             }
             ContextCompat.startForegroundService(ctx, intent)
         } else {
@@ -160,129 +164,218 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
         if (perms.isEmpty()) launchProjection() else permissionLauncher.launch(perms.toTypedArray())
     }
 
+    fun refreshAccessibility() {
+        accessibilityOn = TouchAccessibilityService.isEnabled(ctx)
+        toast = if (accessibilityOn) "触控观察已开启，录制时会自动记录点击" else "还没有检测到开启，请在「已下载的服务」里打开星幕"
+    }
+
     StarVeilBackground {
-        Column(
-            Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding()
-        ) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconCircleButton(onClick = onBack) { Glyph(GlyphKind.Back, tint = StarColors.TextPrimary, size = 20.dp) }
-                Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                    Text("新建录制", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("选好参数，星幕会在录屏时同步记录点击位置", color = StarColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-
-            // ---------------- 录制设置 ----------------
-            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(18.dp)) {
-                SectionLabel("录制设置")
-                Spacer(Modifier.height(12.dp))
-                Text("工程名称", color = StarColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF6F8FB)).border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.CenterStart,
+        Box(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp),
+            ) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BasicTextField(
-                        value = name,
-                        onValueChange = { if (it.length <= 30) name = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = StarColors.TextPrimary, fontSize = 14.5.sp),
-                        cursorBrush = SolidColor(StarColors.Violet400),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (name.isEmpty()) Text("默认：星幕录制 + 日期时间", color = StarColors.TextMuted, fontSize = 14.sp)
-                            inner()
-                        },
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                FpsPicker(fps = fps, onChange = { fps = it }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                SwitchRow(
-                    title = "麦克风讲解",
-                    subtitle = "收录你的口播声音，与画面同步写入视频",
-                    checked = mic,
-                    onChange = { mic = it },
-                )
-                SwitchRow(
-                    title = "点击自动运镜",
-                    subtitle = if (TouchAccessibilityService.isSupported()) "记录每次点按的位置，剪辑时自动推近与回落" else "触控观察需要 Android 15 及以上；当前系统仅记录画面",
-                    checked = clicks && TouchAccessibilityService.isSupported(),
-                    onChange = { clicks = it },
-                    enabled = TouchAccessibilityService.isSupported(),
-                    trailing = if (TouchAccessibilityService.isSupported()) null else ({ Pill("需 Android 15+", color = StarColors.Amber, background = Color(0x1FB7791F)) }),
-                )
-            }
-
-            // ---------------- 触控观察 ----------------
-            if (clicks && TouchAccessibilityService.isSupported()) {
-                Spacer(Modifier.height(12.dp))
-                GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("触控观察（无障碍服务）", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "仅用于在录制中记录「点按」的位置与时刻；不读取屏幕文字、不拦截触摸、数据只存本机。",
-                                color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Pill(if (accessibilityOn) "已开启" else "未开启", color = if (accessibilityOn) StarColors.Mint else StarColors.Amber, background = if (accessibilityOn) Color(0x1F0C7A48) else Color(0x1FB7791F), dot = true)
+                    IconCircleButton(onClick = onBack, size = 38.dp, background = StarColors.Panel, borderColor = StarColors.Line) {
+                        Glyph(GlyphKind.Back, tint = StarColors.TextPrimary, size = 19.dp)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!accessibilityOn) {
-                            GhostButton(
-                                text = "去系统设置开启",
-                                onClick = { TouchAccessibilityService.openSettings(ctx) },
-                                modifier = Modifier.weight(1f),
-                                height = 42.dp,
-                                contentColor = StarColors.Violet300,
-                            )
-                        }
-                        GhostButton(
-                            text = if (accessibilityOn) "重新检查状态" else "我已开启，刷新",
-                            onClick = {
-                                accessibilityOn = TouchAccessibilityService.isEnabled(ctx)
-                                toast = if (accessibilityOn) "触控观察已开启，录制时会自动记录点击" else "还没有检测到开启，请在「已下载的服务」里打开星幕"
-                            },
-                            modifier = Modifier.weight(1f),
-                            height = 42.dp,
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text("新建录制", color = StarColors.Star, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text(
+                            "一屏设好就能开录，名称与须知在「选项」里",
+                            color = StarColors.TextMuted, fontSize = 11.sp,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
                     }
+                    Box(Modifier.clip(RoundedCornerShape(50)).clickable { showOptions = true }.padding(vertical = 4.dp)) {
+                        Pill("选项", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // ---------------- 一屏核心设置 ----------------
+                GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+                    FpsPicker(fps = fps, onChange = { fps = it }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(4.dp))
+                    SwitchRow(
+                        title = "麦克风讲解",
+                        subtitle = "同步录入口播声音",
+                        checked = mic,
+                        onChange = { mic = it },
+                    )
+                    SwitchRow(
+                        title = "点击自动运镜",
+                        subtitle = if (clickSupported) "记录每次点按，剪辑时自动推近与回落" else "需要 Android 15 及以上；当前系统只录画面",
+                        checked = clickActive,
+                        onChange = { clicks = it },
+                        enabled = clickSupported,
+                    )
+                    if (!clickSupported) {
+                        // 不支持触控观察的旧系统上，在开关行下方补一条简洁说明
+                        Text(
+                            "当前系统不支持记录点击，仍可正常录屏，剪辑时手动加聚焦点。",
+                            color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        )
+                    }
+                    if (clickActive) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFF6F8FB))
+                                .border(1.dp, StarColors.Line, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(7.dp).clip(RoundedCornerShape(50))
+                                    .background(if (accessibilityOn) StarColors.Mint else StarColors.Amber)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (accessibilityOn) "触控观察已开启" else "还差一步：开启触控观察",
+                                    color = StarColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (accessibilityOn) "录制时会自动记录每次点按位置" else "仅记录点按位置与时刻，不读取屏幕内容",
+                                    color = StarColors.TextMuted, fontSize = 10.5.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!accessibilityOn) {
+                                Spacer(Modifier.width(6.dp))
+                                SmallChip("去开启") { TouchAccessibilityService.openSettings(ctx) }
+                                Spacer(Modifier.width(5.dp))
+                                SmallChip("刷新") { refreshAccessibility() }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                Text(
+                    "下一步系统会弹出录屏授权，请选择「立即开始」",
+                    color = StarColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                GradientButton(
+                    text = "开始录制",
+                    onClick = { start() },
+                    enabled = !recording,
+                    height = 54.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 16.dp) },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (toast != null) {
+                Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp, start = 24.dp, end = 24.dp)) {
+                    ToastPill(toast!!)
                 }
             }
 
-            // ---------------- 须知 ----------------
-            Spacer(Modifier.height(12.dp))
-            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(16.dp), color = Color(0xFFF6F8FB)) {
-                SectionLabel("录制须知", color = StarColors.TextMuted)
-                Spacer(Modifier.height(8.dp))
-                TipLine("星幕将录制整个屏幕（包括状态栏与通知），开始前建议打开勿扰模式并清理敏感通知。")
-                TipLine("录制中可以切到任意应用演示操作，星幕会在通知栏常驻计时；点通知即可返回结束录制。")
-                TipLine("点击「结束录制」后会自动生成工程并进入剪辑台；原始素材只保存在本机。")
-            }
+            // ---------------- 选项（二级面板，可滚动） ----------------
+            if (showOptions) {
+                StarBottomSheet(
+                    title = "录制选项",
+                    subtitle = "工程名称 · 触控观察 · 录制须知",
+                    leading = GlyphKind.Sparkle,
+                    onDismiss = { showOptions = false },
+                    heightFraction = 0.80f,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionLabel("工程名称")
+                        Box(
+                            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF6F8FB))
+                                .border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            BasicTextField(
+                                value = name,
+                                onValueChange = { if (it.length <= 30) name = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = StarColors.TextPrimary, fontSize = 14.5.sp),
+                                cursorBrush = SolidColor(StarColors.Violet400),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (name.isEmpty()) Text("默认：星幕录制 + 日期时间", color = StarColors.TextMuted, fontSize = 14.sp)
+                                    inner()
+                                },
+                            )
+                        }
+                        Text(
+                            "留空会自动命名为「星幕录制 + 日期时间」，之后也能在首页重命名。",
+                            color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                        )
 
-            Spacer(Modifier.height(22.dp))
-            GradientButton(
-                text = "开始录制",
-                onClick = { start() },
-                enabled = !recording,
-                height = 54.dp,
-                modifier = Modifier.fillMaxWidth(),
-                leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 16.dp) },
-            )
-            Spacer(Modifier.height(8.dp))
-            Text("接下来系统会弹出录屏授权确认，请选择「立即开始」", color = StarColors.TextMuted, fontSize = 11.5.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Spacer(Modifier.height(26.dp))
-        }
+                        if (clickSupported) {
+                            SectionLabel("触控观察（无障碍服务）")
+                            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("用于记录点击位置", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            "仅用于在录制中记录「点按」的位置与时刻；不读取屏幕文字、不拦截触摸、数据只存本机。",
+                                            color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Pill(
+                                        if (accessibilityOn) "已开启" else "未开启",
+                                        color = if (accessibilityOn) StarColors.Mint else StarColors.Amber,
+                                        background = if (accessibilityOn) Color(0x1F0C7A48) else Color(0x1FB7791F),
+                                        dot = true,
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (!accessibilityOn) {
+                                        GhostButton(
+                                            text = "去系统设置开启",
+                                            onClick = { TouchAccessibilityService.openSettings(ctx) },
+                                            modifier = Modifier.weight(1f),
+                                            height = 42.dp,
+                                            contentColor = StarColors.Violet300,
+                                        )
+                                    }
+                                    GhostButton(
+                                        text = if (accessibilityOn) "重新检查状态" else "我已开启，刷新",
+                                        onClick = { refreshAccessibility() },
+                                        modifier = Modifier.weight(1f),
+                                        height = 42.dp,
+                                    )
+                                }
+                            }
+                        }
 
-        if (toast != null) {
-            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp, start = 24.dp, end = 24.dp)) {
-                ToastPill(toast!!)
+                        SectionLabel("录制须知")
+                        GlassCard(
+                            Modifier.fillMaxWidth(),
+                            padding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                            color = Color(0xFFF6F8FB),
+                        ) {
+                            TipLine("星幕将录制整个屏幕（包括状态栏与通知），开始前建议打开勿扰模式并清理敏感通知。")
+                            TipLine("录制中可以切到任意应用演示操作，星幕会在通知栏常驻计时；点通知即可返回结束录制。")
+                            TipLine("点击「结束录制」后会自动生成工程并进入剪辑台；原始素材只保存在本机。")
+                        }
+                    }
+                }
             }
         }
     }

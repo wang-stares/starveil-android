@@ -6,13 +6,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,17 +22,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +41,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.wangstares.starveil.BuildConfig
@@ -59,6 +60,7 @@ import cn.wangstares.starveil.updater.UpdateManager
 import cn.wangstares.starveil.ui.components.BrandMark
 import cn.wangstares.starveil.ui.components.BrandWordmark
 import cn.wangstares.starveil.ui.components.GhostButton
+import cn.wangstares.starveil.ui.components.GlassCard
 import cn.wangstares.starveil.ui.components.Glyph
 import cn.wangstares.starveil.ui.components.GlyphKind
 import cn.wangstares.starveil.ui.components.GradientButton
@@ -74,6 +76,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/**
+ * 星幕 Android 首页（v0.8）：
+ * 一屏完成「看项目 → 开始录制 / 导入 → 进入最近项目」，页面本身不上下滚动。
+ * 全部项目、功能说明、录制须知与更新入口都收进右上角「更多」等二级面板。
+ */
 @Composable
 fun HomeScreen(
     store: ProjectStore,
@@ -90,6 +97,8 @@ fun HomeScreen(
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Project?>(null) }
     var renaming by remember { mutableStateOf<Project?>(null) }
+    var showMore by remember { mutableStateOf(false) }
+    var showAllProjects by remember { mutableStateOf(false) }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -116,173 +125,315 @@ fun HomeScreen(
         }
     }
 
+    val hasUpdate = updateState.info?.available == true || updateState.readyVersion != null
+
     StarVeilBackground {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-        ) {
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                BrandWordmark(Modifier.weight(1f))
-                val hasUpdate = updateState.info?.available == true || updateState.readyVersion != null
-                Box {
-                    IconCircleButton(
-                        onClick = { updates.openDialog() },
-                        size = 38.dp,
-                        background = if (hasUpdate) StarColors.AccentSoft else StarColors.Panel,
-                        borderColor = if (hasUpdate) Color(0x332E6BFF) else StarColors.Line,
-                    ) {
-                        Glyph(
-                            GlyphKind.Download,
-                            tint = if (hasUpdate) StarColors.Violet500 else StarColors.TextSecondary,
-                            size = 17.dp,
-                        )
-                    }
-                    if (hasUpdate) {
-                        Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(StarColors.Violet500))
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.clip(RoundedCornerShape(50)).clickable { updates.openDialog() }) {
-                    Pill("v${BuildConfig.VERSION_NAME} · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
-                }
-            }
-
-            if (shouldShowUpdateBanner(updateState)) {
-                Spacer(Modifier.height(12.dp))
-                UpdateBanner(updateState) { updates.openDialog() }
-            }
-
-            Spacer(Modifier.height(22.dp))
-
-            // ---------------- Hero ----------------
-            Box(
+        Box(Modifier.fillMaxSize()) {
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFFFFFFFF), Color(0xFFF4F8FF), Color(0xFFE9F0FF)),
-                            start = Offset(0f, 0f),
-                            end = Offset(900f, 1100f),
-                        )
-                    )
-                    .border(1.dp, StarColors.Line, RoundedCornerShape(26.dp))
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp),
             ) {
-                Column(Modifier.padding(22.dp)) {
-                    SectionLabel("ANDROID RECORDING & MOTION STUDIO")
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        buildAnnotatedString {
-                            append("把屏幕，\n录成一块")
-                            withStyle(SpanStyle(color = StarColors.Violet500)) { append("星幕") }
-                            append("。")
-                        },
-                        fontFamily = MaterialTheme.typography.displaySmall.fontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 34.sp,
-                        lineHeight = 42.sp,
-                        letterSpacing = (-0.8).sp,
-                        color = StarColors.TextPrimary,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "录制时记住每一次点击，回放时自动推近、平移、回落；剪映式时间线拖一拖就能修剪，再配上场景画布与双语字幕，手机录屏也能有发布级的节奏。",
-                        color = StarColors.TextSecondary,
-                        fontSize = 13.5.sp,
-                        lineHeight = 21.sp,
-                        modifier = Modifier.fillMaxWidth(0.92f),
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GradientButton(
-                            text = if (importing) "正在导入…" else "开始录制",
-                            onClick = onRecord,
-                            enabled = !importing,
-                            height = 50.dp,
-                            modifier = Modifier.weight(1f),
-                            leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 16.dp) },
-                        )
-                        GhostButton(
-                            text = "导入视频",
-                            onClick = { importer.launch(arrayOf("video/*")) },
-                            enabled = !importing,
-                            height = 50.dp,
-                            modifier = Modifier.weight(1f),
-                            leading = { Glyph(GlyphKind.Folder, tint = StarColors.Violet300, size = 17.dp) },
-                        )
+                /* ---------------- 顶栏 ---------------- */
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BrandWordmark(Modifier.weight(1f))
+                    Box {
+                        IconCircleButton(
+                            onClick = { updates.openDialog() },
+                            size = 38.dp,
+                            background = if (hasUpdate) StarColors.AccentSoft else StarColors.Panel,
+                            borderColor = if (hasUpdate) Color(0x332E6BFF) else StarColors.Line,
+                        ) {
+                            Glyph(
+                                GlyphKind.Download,
+                                tint = if (hasUpdate) StarColors.Violet300 else StarColors.TextSecondary,
+                                size = 17.dp,
+                            )
+                        }
+                        if (hasUpdate) {
+                            Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(StarColors.Violet500))
+                        }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).clickable { showMore = true }.padding(vertical = 4.dp),
                     ) {
-                        FeaturePill("点击自动运镜")
-                        FeaturePill("场景画布")
-                        FeaturePill("双语字幕")
-                        FeaturePill("剪映式时间线")
+                        Pill("更多", color = StarColors.AccentText, background = StarColors.AccentSoft)
                     }
                 }
-            }
 
-            // ---------------- 继续创作 ----------------
-            Spacer(Modifier.height(28.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Text("继续创作", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                /* ---------------- 一屏主卡：录制 / 导入 ---------------- */
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFFFFFFFF), Color(0xFFF4F8FF), Color(0xFFE9F0FF)),
+                                start = Offset(0f, 0f),
+                                end = Offset(900f, 900f),
+                            )
+                        )
+                        .border(1.dp, StarColors.Line, RoundedCornerShape(24.dp)),
+                ) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            SectionLabel("ANDROID MOTION STUDIO", Modifier.weight(1f))
+                            if (hasUpdate) {
+                                Box(Modifier.clip(RoundedCornerShape(50)).clickable { updates.openDialog() }) {
+                                    Pill(
+                                        text = updateState.readyVersion?.let { "v$it 待安装" }
+                                            ?: updateState.info?.latestVersion?.let { "可更新 v$it" } ?: "有更新",
+                                        color = StarColors.AccentText,
+                                        background = StarColors.AccentSoft,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            buildAnnotatedString {
+                                append("把屏幕，录成一块")
+                                withStyle(SpanStyle(color = StarColors.Violet500)) { append("星幕") }
+                                append("。")
+                            },
+                            fontFamily = MaterialTheme.typography.displaySmall.fontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 25.sp,
+                            lineHeight = 31.sp,
+                            letterSpacing = (-0.5).sp,
+                            color = StarColors.TextPrimary,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "点击自动运镜 · 剪映式时间线 · 双语字幕",
+                            color = StarColors.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GradientButton(
+                                text = if (importing) "正在导入…" else "开始录制",
+                                onClick = onRecord,
+                                enabled = !importing,
+                                height = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 15.dp) },
+                            )
+                            GhostButton(
+                                text = "导入视频",
+                                onClick = { importer.launch(arrayOf("video/*")) },
+                                enabled = !importing,
+                                height = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                leading = { Glyph(GlyphKind.Folder, tint = StarColors.Violet300, size = 16.dp) },
+                            )
+                        }
+                    }
+                }
+
+                /* ---------------- 最近项目标题 ---------------- */
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("最近项目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (projects.isEmpty()) "录制或导入的视频会出现在这里"
+                            else "左右滑动查看 · 共 ${projects.size} 个项目",
+                            color = StarColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (projects.isNotEmpty()) {
+                        SmallChip("全部 ${projects.size}") { showAllProjects = true }
+                    }
+                }
+
+                /* ---------------- 项目区：不上下滚动，横向滑动 ---------------- */
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    if (projects.isEmpty()) {
+                        EmptyProjectCard(
+                            onRecord = onRecord,
+                            modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                        )
+                    } else {
+                        val areaH = maxHeight.value
+                        val compact = areaH < 132f
+                        val thumbH = (areaH - 70f).coerceIn(64f, 142f).dp
+                        LazyRow(
+                            Modifier.fillMaxWidth().fillMaxHeight(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
+                        ) {
+                            items(projects, key = { it.id }) { p ->
+                                if (compact) {
+                                    CompactProjectChip(
+                                        project = p,
+                                        onClick = { onOpen(p) },
+                                        onDelete = { deleting = p },
+                                        onRename = { renaming = p },
+                                    )
+                                } else {
+                                    ProjectPosterCard(
+                                        project = p,
+                                        thumbHeight = thumbH,
+                                        onClick = { onOpen(p) },
+                                        onDelete = { deleting = p },
+                                        onRename = { renaming = p },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                /* ---------------- 底部一行：本机处理 + 版本 ---------------- */
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        if (projects.isEmpty()) "录制或导入的视频会出现在这里" else "最近的录制和导入都收在这里，共 ${projects.size} 个项目",
+                        "全部在本机处理，不上传云端",
                         color = StarColors.TextMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 3.dp),
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-
-            if (projects.isEmpty()) {
-                EmptyProjectCard(onRecord)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    projects.forEach { p ->
-                        ProjectCard(project = p, onClick = { onOpen(p) }, onDelete = { deleting = p }, onRename = { renaming = p })
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).clickable { showMore = true }.padding(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Text("v${BuildConfig.VERSION_NAME} · 功能与关于", color = StarColors.AccentText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
 
-            Spacer(Modifier.height(28.dp))
+            /* ---------------- 更多（二级面板） ---------------- */
+            if (showMore) {
+                StarBottomSheet(
+                    title = "星幕 · 更多",
+                    subtitle = "项目、功能与更新",
+                    leading = GlyphKind.Orbit,
+                    onDismiss = { showMore = false },
+                    heightFraction = 0.84f,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        GlassCard(
+                            Modifier.fillMaxWidth().clickable {
+                                showMore = false
+                                showAllProjects = true
+                            },
+                            padding = PaddingValues(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(StarColors.AccentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) { Glyph(GlyphKind.Folder, tint = StarColors.Violet300, size = 18.dp) }
+                                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                    Text("全部项目", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        if (projects.isEmpty()) "还没有项目" else "共 ${projects.size} 个项目 · 查看、重命名或删除",
+                                        color = StarColors.TextMuted, fontSize = 11.5.sp,
+                                    )
+                                }
+                                Glyph(GlyphKind.ChevronRight, tint = StarColors.TextMuted, size = 17.dp)
+                            }
+                        }
 
-            // ---------------- 星幕的拿手好戏 ----------------
-            Text("星幕的拿手好戏", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FeatureCard(Modifier.weight(1f), GlyphKind.Sparkle, "点击 → 推近", "焦点跟随光标，慢进慢出、平滑回落")
-                FeatureCard(Modifier.weight(1f), GlyphKind.Frame, "场景画布", "圆角、阴影、光晕与 5 种画幅")
+                        SectionLabel("星幕能做什么")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FeatureCard(Modifier.weight(1f), GlyphKind.Sparkle, "点击 → 推近", "焦点跟随光标，慢进慢出、平滑回落")
+                            FeatureCard(Modifier.weight(1f), GlyphKind.Frame, "场景画布", "8 种画幅 · 9 套预设 · 背景图片")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FeatureCard(Modifier.weight(1f), GlyphKind.Caption, "双语字幕", "主副两行，支持 SRT 导入导出")
+                            FeatureCard(Modifier.weight(1f), GlyphKind.Scissors, "无损精剪", "分割、修剪、双指缩放，随时撤销")
+                        }
+
+                        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp), shape = RoundedCornerShape(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("版本与更新", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        "当前 v${BuildConfig.VERSION_NAME}" + when {
+                                            updateState.readyVersion != null -> " · v${updateState.readyVersion} 已下载，可安装"
+                                            updateState.info?.available == true -> " · 发现新版本 v${updateState.info?.latestVersion}"
+                                            else -> " · 支持自动 / 手动检查与多源下载"
+                                        },
+                                        color = StarColors.TextMuted, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                SmallChip(if (hasUpdate) "查看更新" else "检查更新") {
+                                    showMore = false
+                                    updates.openDialog()
+                                }
+                            }
+                        }
+
+                        Text(
+                            "全部画面与声音都在本机处理，不上传云端。\n灵感来自开源项目 DogSC（MIT）· 这是独立的 Android 实现，不是官方版本。",
+                            color = StarColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FeatureCard(Modifier.weight(1f), GlyphKind.Caption, "双语字幕", "主副两行，支持 SRT 导入导出")
-                FeatureCard(Modifier.weight(1f), GlyphKind.Scissors, "无损精剪", "拖手柄修剪、手指搓动、双指缩放，随时撤销")
+
+            /* ---------------- 全部项目（二级面板，可滚动） ---------------- */
+            if (showAllProjects) {
+                StarBottomSheet(
+                    title = "全部项目",
+                    subtitle = "共 ${projects.size} 个 · 点卡片进入剪辑",
+                    leading = GlyphKind.Folder,
+                    onDismiss = { showAllProjects = false },
+                    heightFraction = 0.86f,
+                ) {
+                    if (projects.isEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("还没有作品", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text("回到首页点「开始录制」或「导入视频」", color = StarColors.TextMuted, fontSize = 12.sp)
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            projects.forEach { p ->
+                                ProjectRowCard(
+                                    project = p,
+                                    onClick = {
+                                        showAllProjects = false
+                                        onOpen(p)
+                                    },
+                                    onDelete = { deleting = p },
+                                    onRename = { renaming = p },
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(26.dp))
-            Text(
-                "全部画面与声音都在本机处理，不上传云端。\n灵感来自开源项目 DogSC（MIT）· 这是独立的 Android 实现，不是官方版本。",
-                color = StarColors.TextMuted,
-                fontSize = 11.5.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(28.dp))
-        }
-
-        if (toast != null) {
-            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 26.dp)) {
-                ToastPill(toast!!)
+            if (toast != null) {
+                Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 26.dp, start = 24.dp, end = 24.dp)) {
+                    ToastPill(toast!!)
+                }
             }
         }
 
@@ -349,42 +500,153 @@ fun HomeScreen(
     }
 }
 
-@Composable
-private fun FeaturePill(text: String) {
-    Row(
-        Modifier.clip(RoundedCornerShape(50)).background(StarColors.Panel).border(1.dp, StarColors.Line, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(StarColors.Violet400))
-        Spacer(Modifier.width(6.dp))
-        Text(text, color = StarColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-    }
-}
+/* ============================== 项目卡片 ============================== */
 
 @Composable
-private fun EmptyProjectCard(onRecord: () -> Unit) {
+private fun EmptyProjectCard(onRecord: () -> Unit, modifier: Modifier = Modifier) {
     Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+        modifier
+            .clip(RoundedCornerShape(22.dp))
             .background(StarColors.Panel)
-            .border(1.dp, StarColors.LineStrong, RoundedCornerShape(20.dp))
+            .border(1.dp, StarColors.LineStrong, RoundedCornerShape(22.dp))
             .clickable(onClick = onRecord)
-            .padding(vertical = 30.dp),
+            .padding(vertical = 22.dp, horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(StarColors.AccentSoft),
             contentAlignment = Alignment.Center,
         ) { Glyph(GlyphKind.Plus, tint = StarColors.Violet300, size = 22.dp) }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Text("还没有作品", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        Text("点这里开始第一块星幕", color = StarColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        Text("点这里开始第一块星幕，或从右上角导入视频", color = StarColors.TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** 首页横向海报卡：宽 232dp，缩略图高度按可用高度自适应，保证一屏内不出现纵向裁切。 */
+@Composable
+private fun ProjectPosterCard(
+    project: Project,
+    thumbHeight: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onRename: () -> Unit,
+) {
+    val count = project.clicks.count { it.enabled }
+    val ctx = LocalContext.current
+    val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val cover = rememberVideoCover(coverPath, 0.0)
+    Column(
+        Modifier
+            .width(232.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(StarColors.Panel)
+            .border(1.dp, StarColors.Line, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(thumbHeight)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(project.scene.bgFrom.toColorInt()), Color(project.scene.bgTo.toColorInt())),
+                        start = Offset(0f, 0f), end = Offset(360f, 240f),
+                    )
+                )
+                .border(1.dp, StarColors.Line, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (cover != null) {
+                Image(bitmap = cover, contentDescription = "工程封面", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                BrandMark(Modifier.size(36.dp))
+            }
+            Text(
+                project.scene.ratio,
+                color = Color.White,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Text(
+                formatDuration(project.asset.duration),
+                color = Color.White,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            CardMiniAction(GlyphKind.Pencil, onRename)
+            CardMiniAction(GlyphKind.Trash, onDelete)
+        }
+        Spacer(Modifier.height(1.dp))
+        Text(
+            "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps · " +
+                if (count > 0) "$count 次点击运镜" else "手动运镜",
+            color = StarColors.TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 极矮可用高度（如手机横屏）下的单行紧凑卡，不显示缩略图。 */
+@Composable
+private fun CompactProjectChip(
+    project: Project,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onRename: () -> Unit,
+) {
+    val count = project.clicks.count { it.enabled }
+    Row(
+        Modifier
+            .width(236.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(16.dp))
+            .background(StarColors.Panel)
+            .border(1.dp, StarColors.Line, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(11.dp))
+                .background(Brush.linearGradient(listOf(Color(project.scene.bgFrom.toColorInt()), Color(project.scene.bgTo.toColorInt())))),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+            Text(project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${formatDuration(project.asset.duration)} · ${if (count > 0) "$count 次点击" else "手动运镜"}",
+                color = StarColors.TextMuted, fontSize = 10.5.sp, maxLines = 1,
+            )
+        }
+        CardMiniAction(GlyphKind.Pencil, onRename)
+        CardMiniAction(GlyphKind.Trash, onDelete)
     }
 }
 
 @Composable
-private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit, onRename: () -> Unit = {}) {
+private fun CardMiniAction(glyph: GlyphKind, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(5.dp),
+    ) { Glyph(glyph, tint = StarColors.TextMuted, size = 13.dp) }
+}
+
+/** 全部项目面板里的完整横向列表卡。 */
+@Composable
+private fun ProjectRowCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit, onRename: () -> Unit = {}) {
     val count = project.clicks.count { it.enabled }
     val ctx = LocalContext.current
     val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
@@ -399,11 +661,10 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 缩略图：品牌渐变 + 画幅角标 + 时长
         Box(
             Modifier
-                .width(118.dp)
-                .height(74.dp)
+                .width(112.dp)
+                .height(70.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(
                     Brush.linearGradient(
@@ -415,14 +676,9 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
             contentAlignment = Alignment.Center,
         ) {
             if (cover != null) {
-                Image(
-                    bitmap = cover,
-                    contentDescription = "工程封面",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Image(bitmap = cover, contentDescription = "工程封面", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
-                BrandMark(Modifier.size(34.dp))
+                BrandMark(Modifier.size(32.dp))
             }
             Text(
                 project.scene.ratio,
@@ -445,18 +701,12 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
                     project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
-                Box(
-                    Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRename).padding(5.dp),
-                ) {
+                Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRename).padding(5.dp)) {
                     Glyph(GlyphKind.Pencil, tint = StarColors.TextMuted, size = 13.dp)
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(
-                "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps",
-                color = StarColors.TextSecondary,
-                fontSize = 11.5.sp,
-            )
+            Text("${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps", color = StarColors.TextSecondary, fontSize = 11.5.sp)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (project.asset.hasAudio) {
@@ -518,4 +768,3 @@ fun String.toColorInt(): Int {
     val n = full.take(6).toLongOrNull(16) ?: 0x22397DL
     return (0xFF000000L or n).toInt()
 }
-
