@@ -181,7 +181,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                 Text("工程名称", color = StarColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 Box(
-                    Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC0B0913)).border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 13.dp),
+                    Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF6F8FB)).border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 13.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     BasicTextField(
@@ -214,7 +214,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                     checked = clicks && TouchAccessibilityService.isSupported(),
                     onChange = { clicks = it },
                     enabled = TouchAccessibilityService.isSupported(),
-                    trailing = if (TouchAccessibilityService.isSupported()) null else ({ Pill("需 Android 15+", color = StarColors.Amber, background = Color(0x24FFB86B)) }),
+                    trailing = if (TouchAccessibilityService.isSupported()) null else ({ Pill("需 Android 15+", color = StarColors.Amber, background = Color(0x1FB7791F)) }),
                 )
             }
 
@@ -232,7 +232,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Pill(if (accessibilityOn) "已开启" else "未开启", color = if (accessibilityOn) StarColors.Mint else StarColors.Amber, background = if (accessibilityOn) Color(0x248FE3CF) else Color(0x24FFB86B), dot = true)
+                        Pill(if (accessibilityOn) "已开启" else "未开启", color = if (accessibilityOn) StarColors.Mint else StarColors.Amber, background = if (accessibilityOn) Color(0x1F0C7A48) else Color(0x1FB7791F), dot = true)
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -260,7 +260,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
 
             // ---------------- 须知 ----------------
             Spacer(Modifier.height(12.dp))
-            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(16.dp), color = Color(0x99120E20)) {
+            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(16.dp), color = Color(0xFFF6F8FB)) {
                 SectionLabel("录制须知", color = StarColors.TextMuted)
                 Spacer(Modifier.height(8.dp))
                 TipLine("星幕将录制整个屏幕（包括状态栏与通知），开始前建议打开勿扰模式并清理敏感通知。")
@@ -275,7 +275,7 @@ fun RecordSetupScreen(onBack: () -> Unit, onEnterRecording: () -> Unit) {
                 enabled = !recording,
                 height = 54.dp,
                 modifier = Modifier.fillMaxWidth(),
-                leading = { Glyph(GlyphKind.Record, tint = Color(0xFF140D2B), size = 16.dp) },
+                leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 16.dp) },
             )
             Spacer(Modifier.height(8.dp))
             Text("接下来系统会弹出录屏授权确认，请选择「立即开始」", color = StarColors.TextMuted, fontSize = 11.5.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -357,7 +357,7 @@ fun RecordingScreen(onFinishedNavigate: () -> Unit) {
                 StatCard(Modifier.weight(1f), "标记点", markerCount.toString(), GlyphKind.Marker)
             }
             Spacer(Modifier.height(12.dp))
-            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(14.dp), color = Color(0x99120E20)) {
+            GlassCard(Modifier.fillMaxWidth(), padding = androidx.compose.foundation.layout.PaddingValues(14.dp), color = Color(0xFFF6F8FB)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BrandDot()
                     Spacer(Modifier.width(10.dp))
@@ -402,7 +402,7 @@ fun RecordingScreen(onFinishedNavigate: () -> Unit) {
                 },
                 height = 56.dp,
                 modifier = Modifier.fillMaxWidth(),
-                leading = { Glyph(GlyphKind.Stop, tint = Color(0xFF140D2B), size = 16.dp) },
+                leading = { Glyph(GlyphKind.Stop, tint = Color.White, size = 16.dp) },
             )
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = { confirmCancel = true }) {
@@ -439,7 +439,7 @@ private fun StatCard(modifier: Modifier, label: String, value: String, glyph: Gl
         modifier.clip(RoundedCornerShape(18.dp)).background(StarColors.Panel.copy(alpha = 0.9f)).border(1.dp, StarColors.Line, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x269B7BFF)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(StarColors.AccentSoft), contentAlignment = Alignment.Center) {
             Glyph(glyph, tint = StarColors.Violet300, size = 18.dp)
         }
         Spacer(Modifier.width(10.dp))

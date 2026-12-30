@@ -218,13 +218,13 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                     }
                     IconCircleButton(
                         onClick = { state.undo() }, size = 34.dp,
-                        background = Color(0x0FFFFFFF), borderColor = StarColors.Line,
+                        background = StarColors.Panel, borderColor = StarColors.Line,
                         modifier = Modifier.alpha(if (state.canUndo) 1f else 0.35f),
                     ) { Glyph(GlyphKind.Undo, tint = StarColors.TextPrimary, size = 16.dp) }
                     Spacer(Modifier.width(6.dp))
                     IconCircleButton(
                         onClick = { state.redo() }, size = 34.dp,
-                        background = Color(0x0FFFFFFF), borderColor = StarColors.Line,
+                        background = StarColors.Panel, borderColor = StarColors.Line,
                         modifier = Modifier.alpha(if (state.canRedo) 1f else 0.35f),
                     ) { Glyph(GlyphKind.Redo, tint = StarColors.TextPrimary, size = 16.dp) }
                     Spacer(Modifier.width(8.dp))
@@ -249,8 +249,8 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                         // 镜头倍率徽标
                         Pill(
                             text = if (!project.zoom.enabled) "运镜已关" else String.format(Locale.US, "镜头 %.2f×", sample.z),
-                            color = if (project.zoom.enabled && sample.z > 1.002) StarColors.Violet300 else StarColors.TextMuted,
-                            background = Color(0xC2120E20),
+                            color = if (project.zoom.enabled && sample.z > 1.002) StarColors.AccentText else StarColors.TextSecondary,
+                            background = Color(0xE6FFFFFF),
                             dot = project.zoom.enabled && sample.z > 1.002,
                             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                         )
@@ -258,8 +258,8 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                             // 空状态提示：不遮挡画面，仅在角落轻提示
                             Pill(
                                 text = "静帧 1.00×",
-                                color = StarColors.TextMuted,
-                                background = Color(0x99120E20),
+                                color = StarColors.TextSecondary,
+                                background = Color(0xD9FFFFFF),
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             )
                         }
@@ -273,8 +273,8 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                             onClick = { state.togglePlay() },
                             size = 46.dp,
                             background = StarColors.Violet500,
-                            borderColor = StarColors.Violet300,
-                        ) { Glyph(if (state.playing) GlyphKind.Pause else GlyphKind.Play, tint = Color(0xFF140D2B), size = 20.dp) }
+                            borderColor = StarColors.Violet500,
+                        ) { Glyph(if (state.playing) GlyphKind.Pause else GlyphKind.Play, tint = Color.White, size = 20.dp) }
                         Spacer(Modifier.width(10.dp))
                         Text(timeShort(state.t), color = StarColors.Star, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(" / ${timeShort(state.duration)}", color = StarColors.TextMuted, fontSize = 12.5.sp)
@@ -296,7 +296,7 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                                 postToast("已在当前时刻打上标记")
                             },
                             size = 38.dp,
-                            background = Color(0x14FFFFFF),
+                            background = StarColors.Panel,
                             borderColor = StarColors.Line,
                         ) { Glyph(GlyphKind.Marker, tint = StarColors.Moon, size = 18.dp) }
                     }
@@ -355,7 +355,7 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
             title = { Text("重命名工程", color = StarColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xCC0B0913)).border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF2F4F8)).border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     BasicTextField(
                         value = draft,

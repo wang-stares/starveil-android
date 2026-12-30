@@ -61,7 +61,7 @@ private fun TimelineCanvas(state: EditorState, modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
         // 轨道底板
-        drawRoundRect(Color(0x16FFFFFF), Offset.Zero, Size(w, h), CornerRadius(14.dp.toPx()))
+        drawRoundRect(Color(0xFFE9ECF2), Offset.Zero, Size(w, h), CornerRadius(14.dp.toPx()))
         val top = 6.dp.toPx()
         val trackH = h - 22.dp.toPx()
         val starts = timelineStarts(project.segments)
@@ -73,10 +73,10 @@ private fun TimelineCanvas(state: EditorState, modifier: Modifier = Modifier) {
             val x1 = ((starts[i] + len) / duration * w).toFloat()
             val bw = (x1 - x0).coerceAtLeast(2f)
             val selected = seg.id == state.selectedSegmentId
-            val base = if (i % 2 == 0) Color(0xFF6C4FE0) else Color(0xFF8062F0)
-            drawRoundRect(base.copy(alpha = if (selected) 0.95f else 0.72f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()))
+            val base = if (i % 2 == 0) Color(0xFF2E6BFF) else Color(0xFF5B8BFF)
+            drawRoundRect(base.copy(alpha = if (selected) 0.96f else 0.66f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()))
             if (selected) {
-                drawRoundRect(StarColors.Star.copy(alpha = 0.9f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()), style = Stroke(1.6f))
+                drawRoundRect(Color.White.copy(alpha = 0.95f), Offset(x0 + 1.5f, top), Size((bw - 3f).coerceAtLeast(2f), trackH), CornerRadius(9.dp.toPx()), style = Stroke(1.6f))
             }
         }
 
@@ -96,7 +96,7 @@ private fun TimelineCanvas(state: EditorState, modifier: Modifier = Modifier) {
         project.clicks.forEach { c ->
             if (!c.enabled) return@forEach
             val x = (clamp(c.t / duration, 0.0, 1.0) * w).toFloat()
-            drawCircle(StarColors.Star, radius = 3.dp.toPx(), center = Offset(x, top + 6.dp.toPx()))
+            drawCircle(StarColors.Violet300, radius = 3.dp.toPx(), center = Offset(x, top + 6.dp.toPx()))
         }
 
         // 标记（琥珀小旗）
@@ -114,8 +114,8 @@ private fun TimelineCanvas(state: EditorState, modifier: Modifier = Modifier) {
 
         // 播放头
         val px = (clamp(state.t / duration, 0.0, 1.0) * w).toFloat()
-        drawLine(StarColors.Star, Offset(px, 2.dp.toPx()), Offset(px, h - 2.dp.toPx()), strokeWidth = 2.dp.toPx())
-        drawCircle(StarColors.Star, radius = 5.dp.toPx(), center = Offset(px, 4.dp.toPx()))
-        drawCircle(StarColors.Violet500, radius = 2.4.dp.toPx(), center = Offset(px, 4.dp.toPx()))
+        drawLine(StarColors.Violet500, Offset(px, 2.dp.toPx()), Offset(px, h - 2.dp.toPx()), strokeWidth = 2.dp.toPx())
+        drawCircle(StarColors.Violet500, radius = 5.5.dp.toPx(), center = Offset(px, 4.dp.toPx()))
+        drawCircle(Color.White, radius = 2.4.dp.toPx(), center = Offset(px, 4.dp.toPx()))
     }
 }

@@ -4,7 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -13,57 +13,62 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 星幕设计系统 · 午夜紫 + 月光银（与桌面端 docs/design-system.md 对应）。 */
+/** 星幕设计系统 · Miuix 浅色（暖白画布 / 白卡片 / 蓝色强调 #2E6BFF），与桌面端 docs/design-system.md 对应。 */
 object StarColors {
-    val Void = Color(0xFF07060F)
-    val Deep = Color(0xFF0B0913)
-    val Panel = Color(0xFF120E20)
-    val Elevated = Color(0xFF191330)
-    val Hover = Color(0xFF211940)
-    val Line = Color(0x14FFFFFF)
-    val LineStrong = Color(0x26FFFFFF)
+    // 画布与表面
+    val Void = Color(0xFFF3F4F6)
+    val Deep = Color(0xFFEDF0F5)
+    val Panel = Color(0xFFFFFFFF)
+    val Elevated = Color(0xFFFFFFFF)
+    val Hover = Color(0xFFEEF2FA)
+    val Line = Color(0x14181816)
+    val LineStrong = Color(0x26181816)
 
-    val Violet300 = Color(0xFFC9B8FF)
-    val Violet400 = Color(0xFFB49CFF)
-    val Violet500 = Color(0xFF9B7BFF)
-    val Violet600 = Color(0xFF7C5CE6)
-    val Aurora = Color(0xFF6F8CFF)
-    val Moon = Color(0xFFF4E6C6)
-    val Star = Color(0xFFFFF6E8)
+    // 品牌强调：星幕蓝
+    val Violet300 = Color(0xFF2E6BFF)
+    val Violet400 = Color(0xFF1F56E0)
+    val Violet500 = Color(0xFF2E6BFF)
+    val Violet600 = Color(0xFF1F56E0)
+    val Aurora = Color(0xFF5B8BFF)
+    val Moon = Color(0xFFB7791F)
+    val Star = Color(0xFF161614)
+    val OnAccent = Color(0xFFFFFFFF)
+    val AccentSoft = Color(0xFFE8EFFF)
+    val AccentText = Color(0xFF2454C7)
 
-    val Rose = Color(0xFFFF5C7A)
-    val Mint = Color(0xFF8FE3CF)
-    val Amber = Color(0xFFFFB86B)
+    val Rose = Color(0xFFC23629)
+    val Mint = Color(0xFF0C7A48)
+    val Amber = Color(0xFF9A5C00)
 
-    val TextPrimary = Color(0xFFF3EFFC)
-    val TextSecondary = Color(0xFFB4AAD0)
-    val TextMuted = Color(0xFF7E759C)
+    val TextPrimary = Color(0xFF161614)
+    val TextSecondary = Color(0xFF5F626E)
+    val TextMuted = Color(0xFF969AA6)
 }
 
-val BrandSerif = FontFamily.Serif
+val BrandSerif = FontFamily.SansSerif
 val UiSans = FontFamily.SansSerif
 
-private val StarColorScheme = darkColorScheme(
+private val StarColorScheme = lightColorScheme(
     primary = StarColors.Violet500,
-    onPrimary = StarColors.Void,
-    primaryContainer = StarColors.Violet600,
-    onPrimaryContainer = StarColors.Star,
+    onPrimary = StarColors.OnAccent,
+    primaryContainer = StarColors.AccentSoft,
+    onPrimaryContainer = StarColors.AccentText,
     secondary = StarColors.Aurora,
-    onSecondary = StarColors.Void,
+    onSecondary = StarColors.OnAccent,
     tertiary = StarColors.Moon,
-    onTertiary = StarColors.Void,
-    background = StarColors.Deep,
+    onTertiary = StarColors.OnAccent,
+    background = StarColors.Void,
     onBackground = StarColors.TextPrimary,
     surface = StarColors.Panel,
     onSurface = StarColors.TextPrimary,
-    surfaceVariant = StarColors.Elevated,
+    surfaceVariant = StarColors.Hover,
     onSurfaceVariant = StarColors.TextSecondary,
     outline = StarColors.LineStrong,
     outlineVariant = StarColors.Line,
     error = StarColors.Rose,
-    onError = StarColors.Star,
+    onError = StarColors.OnAccent,
     surfaceContainer = StarColors.Panel,
-    surfaceContainerHigh = StarColors.Elevated,
+    surfaceContainerHigh = StarColors.Panel,
     surfaceContainerHighest = StarColors.Hover,
 )
 
@@ -76,8 +81,8 @@ private val StarShapes = Shapes(
 )
 
 private val StarTypography = Typography(
-    displaySmall = TextStyle(fontFamily = BrandSerif, fontWeight = FontWeight.SemiBold, fontSize = 40.sp, lineHeight = 44.sp, color = StarColors.TextPrimary),
-    headlineMedium = TextStyle(fontFamily = UiSans, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 34.sp, color = StarColors.TextPrimary),
+    displaySmall = TextStyle(fontFamily = BrandSerif, fontWeight = FontWeight.ExtraBold, fontSize = 40.sp, lineHeight = 44.sp, letterSpacing = (-1).sp, color = StarColors.TextPrimary),
+    headlineMedium = TextStyle(fontFamily = UiSans, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 34.sp, letterSpacing = (-0.4).sp, color = StarColors.TextPrimary),
     headlineSmall = TextStyle(fontFamily = UiSans, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 28.sp, color = StarColors.TextPrimary),
     titleLarge = TextStyle(fontFamily = UiSans, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 24.sp, color = StarColors.TextPrimary),
     titleMedium = TextStyle(fontFamily = UiSans, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 22.sp, color = StarColors.TextPrimary),

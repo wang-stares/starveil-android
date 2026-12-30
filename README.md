@@ -4,11 +4,11 @@
 
 **把屏幕，录成一块星幕。**
 
-星幕 StarVeil 是 **Windows 端 StarVeil** 的 Android 姊妹篇：用系统录屏 + 麦克风讲解录下操作，录制时默默记下每一次点按；回到剪辑台，点按会变成推近、平移与回落的自动运镜，再配上午夜紫的场景画布与双语字幕，手机录屏也能有发布级的节奏。
+星幕 StarVeil 是 **Windows 端 StarVeil** 的 Android 姊妹篇：用系统录屏 + 麦克风讲解录下操作，录制时默默记下每一次点按；回到剪辑台，点按会变成推近、平移与回落的自动运镜，再配上星夜蓝的场景画布与双语字幕，手机录屏也能有发布级的节奏。
 
 > 灵感来自开源项目 [DogSC](https://github.com/laogou717/dogsc)（MIT，© 2026 神烦老狗）。StarVeil 是独立的 Android 实现，不是官方移植，也不包含 DogSC 的代码或美术资源。详见 [CREDITS.md](CREDITS.md)。
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-9b7bff.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2e6bff.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%28API%2026%29-6f8cff)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7f52ff)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202024.12-3ddc84)
@@ -40,7 +40,7 @@
 - **时间线**：拖动定位、点按跳转；显示片段、字幕条、点击星点、标记与播放头；播放头会随真实时间推进自动播放。
 - **精剪**：在播放头分割、删除选中片段、把片段左 / 右边缘修剪到播放头；全部非破坏性，最多 60 步撤销 / 重做。
 - **自动运镜**：两种风格（经典推近 / 流动跟随）、三档缓动（丝滑 / 迅捷 / 柔和）、放大倍率 1.2–3.0×、停留时长 0.6–5.0 秒；每个点击可单独开关或删除。运镜公式与 Windows 端逐项一致（`core/Geometry.kt` ↔ `src/lib/zoom.ts`）。
-- **场景画布**：4 种画幅（16:9 / 9:16 / 1:1 / 4:3）、6 套主题预设（星幕默认、极夜影院、月银卡片、竖屏星语、方寸星河、素净教程），可细调留白、圆角、阴影、背景角度，以及字幕字号 / 底距 / 底框浓度 / 颜色。
+- **场景画布**：4 种画幅（16:9 / 9:16 / 1:1 / 4:3）、6 套主题预设（星幕默认 · 星夜蓝、极夜影院、月白卡片、竖屏星语、方寸星河、素净教程），可细调留白、圆角、阴影、背景角度，以及字幕字号 / 底距 / 底框浓度 / 颜色。
 - **双语字幕**：主行 + 副行，起止点可对齐播放头；支持导入 / 导出 SRT。
 - **自动保存**：任何修改 0.55 秒后写回本机 `project.json`。
 
@@ -53,7 +53,7 @@
 
 ---
 
-## 当前版本（v0.1.0）
+## 当前版本（v0.2.0）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -61,7 +61,7 @@
 | GitHub Actions 构建 APK | ✅ 已通过（Actions 产物 `starveil-android-debug`，见 `.github/workflows/build.yml`） |
 | 真机录制 / 导出回归 | ⏳ 待真机验证（开发机无 Android 设备与模拟器，仅做编译验证） |
 
-> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.1.0 的代码已按官方 API 写好并通过编译，首次真机使用若遇到问题欢迎提 Issue 一起完善。
+> 录制（MediaProjection / MediaRecorder）、无障碍触控观察、MediaCodec 导出等系统级能力只能在真机上完整验证。v0.2.0 的代码已按官方 API 写好并通过编译，首次真机使用若遇到问题欢迎提 Issue 一起完善。
 
 ---
 
@@ -162,7 +162,7 @@ starveil-android/
 └── .github/workflows/build.yml    # CI：assembleDebug + 上传 APK
 ```
 
-详细管线见 [docs/architecture.md](docs/architecture.md)；设计系统与 Windows 端共用 [starveil-desktop/docs/design-system.md](../starveil-desktop/docs/design-system.md)（午夜紫 + 月光银、四芒星轨道图标）。
+详细管线见 [docs/architecture.md](docs/architecture.md)；设计系统与 Windows 端共用 [starveil-desktop/docs/design-system.md](../starveil-desktop/docs/design-system.md)（Miuix 浅色 · 星幕蓝、四芒星轨道图标）。
 
 ---
 
@@ -174,7 +174,7 @@ starveil-android/
 - **没有系统内录**：只录麦克风；录制其他应用的声音受限于系统与目标应用的允许策略。
 - **字幕不支持拖拽改时长**：选中后用「起点 / 终点 = 播放头」对齐。
 
-### 真机回归清单（v0.1.1 目标）
+### 真机回归清单（v0.2.x 目标）
 
 - [ ] 首次录屏授权 → 前台服务通知 → 结束生成工程
 - [ ] 暂停 / 继续后成片无空档、计时一致
@@ -191,15 +191,23 @@ starveil-android/
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | v0.1 | 录制 → 自动运镜 → 剪辑 → 导出全链路；双语字幕与 SRT；6 套场景预设 | ✅ |
-| v0.2 | 手动添加缩放点；片段缩略图；字幕拖拽；导出后台保活 | 规划中 |
-| v0.3 | 提词器；摄像头画中画（录讲解）；录音单独导出 | 规划中 |
-| v0.4 | 本地语音识别自动字幕；质感滤镜 | 规划中 |
+| v0.2 | 界面重设计：Miuix 浅色 · 星幕蓝，重绘图标、横幅与场景预设，导出光晕与涟漪改为蓝色 | ✅ |
+| v0.3 | 手动添加缩放点；片段缩略图；字幕拖拽；导出后台保活 | 规划中 |
+| v0.4 | 提词器；摄像头画中画（录讲解）；录音单独导出 | 规划中 |
+| v0.5 | 本地语音识别自动字幕；质感滤镜 | 规划中 |
 
 ---
 
 ## 贡献
 
-欢迎提 Issue 与 PR。提交前请先跑一次 `./gradlew assembleDebug`，保持代码风格与现有模块划分一致；涉及品牌与文案时请沿用午夜紫 + 月光银与星幕语气。
+欢迎提 Issue 与 PR。提交前请先跑一次 `./gradlew assembleDebug`，保持代码风格与现有模块划分一致；涉及品牌与文案时请沿用 Miuix 浅色 · 星幕蓝与星幕语气。
+
+## 更新记录
+
+- **v0.2.0 · 星幕蓝界面重设计**：整体换成 Miuix 浅色语言——暖白画布 `#F3F4F6`、白色大圆角卡片、细描边、黑体粗标题与星幕蓝 `#2E6BFF`；重绘品牌图标、自适应启动图标与横幅；场景预设换成「星夜蓝 / 极光青 / 月白 / 靛紫雾」蓝色家族，导出画面的光晕与点击涟漪同步改为蓝色；状态栏 / 导航栏切换为浅色模式。功能与工程数据格式不变。
+- **v0.1.0**：首个可用版本——Android 录屏 + 麦克风、点击自动运镜、场景画布、双语字幕、时间线精剪与 MP4 / M4A 导出。
+
+---
 
 ## 致谢
 

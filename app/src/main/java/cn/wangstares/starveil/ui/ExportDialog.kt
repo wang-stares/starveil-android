@@ -126,7 +126,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x339B7BFF)),
+                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(StarColors.AccentSoft),
                         contentAlignment = Alignment.Center,
                     ) { Glyph(GlyphKind.Export, tint = StarColors.Violet300, size = 20.dp) }
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -134,7 +134,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                         Text(project.name, color = StarColors.TextMuted, fontSize = 12.sp, maxLines = 1)
                     }
                     if (!exporting) {
-                        IconCircleButton(onClick = onDismiss, size = 34.dp, background = Color(0x14FFFFFF), borderColor = StarColors.Line) {
+                        IconCircleButton(onClick = onDismiss, size = 34.dp, background = StarColors.Panel, borderColor = StarColors.Line) {
                             Glyph(GlyphKind.Close, tint = StarColors.TextSecondary, size = 16.dp)
                         }
                     }
@@ -147,7 +147,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                         // ---------------- 导出完成 ----------------
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
-                                Modifier.size(64.dp).clip(RoundedCornerShape(50)).background(Color(0x268FE3CF)),
+                                Modifier.size(64.dp).clip(RoundedCornerShape(50)).background(Color(0x1F0C7A48)),
                                 contentAlignment = Alignment.Center,
                             ) { Glyph(GlyphKind.Check, tint = StarColors.Mint, size = 30.dp) }
                             Spacer(Modifier.height(14.dp))
@@ -226,7 +226,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
 
                         Spacer(Modifier.height(16.dp))
                         Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x990B0913)).border(1.dp, StarColors.Line, RoundedCornerShape(14.dp)).padding(13.dp)
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFFF6F8FB)).border(1.dp, StarColors.Line, RoundedCornerShape(14.dp)).padding(13.dp)
                         ) {
                             if (format == "mp4") {
                                 val (cw, ch) = canvasSize(project.scene.ratio, height)
@@ -260,7 +260,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                             enabled = canExport,
                             height = 54.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            leading = { Glyph(GlyphKind.Export, tint = Color(0xFF140D2B), size = 18.dp) },
+                            leading = { Glyph(GlyphKind.Export, tint = Color.White, size = 18.dp) },
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(

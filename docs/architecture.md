@@ -40,7 +40,7 @@
 - `Scene { ratio, bgName, bgFrom, bgTo, bgAngle, padding, radius, shadow, showClicks, captionSize, captionBg, captionBottom, captionColor }`
 - `ZoomStyle { enabled, mode, scale, dwell, easing }`
 
-6 套场景预设定义在 `ScenePresets.all`：星幕默认、极夜影院、月银卡片、竖屏星语、方寸星河、素净教程。
+6 套场景预设定义在 `ScenePresets.all`：星幕默认（星夜蓝）、极夜影院、月白卡片、竖屏星语、方寸星河、素净教程。
 
 ## 存储（`core/ProjectStore.kt`）
 
@@ -63,7 +63,7 @@
 `FrameRenderer(project, width, height)` 预计算：
 
 1. `StageLayout = computeLayout(width, height, scene, srcAspect)`：`pad = padding% × min(w,h)`，内容框按源宽高比居中适配；圆角 `radius% × min(框宽, 框高)`；阴影强度映射到 `shadowBlur / shadowOffsetY / shadowAlpha`。
-2. 背景位图 `buildBackground(w, h, scene)`：逐像素线性渐变（`bgAngle`）+ 右上紫星光晕 + 左下月银余辉。
+2. 背景位图 `buildBackground(w, h, scene)`：逐像素线性渐变（`bgAngle`）+ 右上星幕蓝光晕 + 左下月白余辉。
 
 `render(canvas, srcT, timelineT, sourceBitmap)` 顺序：
 

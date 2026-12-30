@@ -153,16 +153,16 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
             val ringLw = max(1.5, unit * 0.0075).toFloat()
             // 内圈柔光
             shapePaint.style = Paint.Style.FILL
-            shapePaint.color = Color.argb((0.14 * alpha * 255).roundToInt().coerceIn(0, 255), 190, 168, 255)
+            shapePaint.color = Color.argb((0.16 * alpha * 255).roundToInt().coerceIn(0, 255), 46, 107, 255)
             canvas.drawCircle(cx, cy, ringR * 0.55f, shapePaint)
             // 外环
             shapePaint.style = Paint.Style.STROKE
             shapePaint.strokeWidth = ringLw
-            shapePaint.color = Color.argb((0.85 * alpha * 255).roundToInt().coerceIn(0, 255), 232, 220, 255)
+            shapePaint.color = Color.argb((0.9 * alpha * 255).roundToInt().coerceIn(0, 255), 86, 136, 255)
             canvas.drawCircle(cx, cy, ringR, shapePaint)
             // 中心星点
             shapePaint.style = Paint.Style.FILL
-            shapePaint.color = Color.argb((0.95 * alpha * 255).roundToInt().coerceIn(0, 255), 255, 250, 240)
+            shapePaint.color = Color.argb((0.95 * alpha * 255).roundToInt().coerceIn(0, 255), 255, 255, 255)
             canvas.drawCircle(cx, cy, (unit * 0.011).toFloat(), shapePaint)
         }
     }
@@ -270,16 +270,16 @@ class FrameRenderer(private val project: Project, val width: Int, val height: In
                     if (d < gr) {
                         val k = 1.0 - d / gr
                         val a = if (k > 0.5) 0.16 + (0.04 - 0.16) * ((k - 0.5) / 0.5) else 0.04 * (k / 0.5)
-                        r = r * (1 - a) + 155.0 * a
-                        g = g * (1 - a) + 123.0 * a
+                        r = r * (1 - a) + 46.0 * a
+                        g = g * (1 - a) + 107.0 * a
                         b = b * (1 - a) + 255.0 * a
                     }
                     val dm = hypot(px - mx, py - my)
                     if (dm < mr) {
-                        val a = 0.07 * (1.0 - dm / mr).pow(2)
-                        r = r * (1 - a) + 244.0 * a
-                        g = g * (1 - a) + 230.0 * a
-                        b = b * (1 - a) + 198.0 * a
+                        val a = 0.08 * (1.0 - dm / mr).pow(2)
+                        r = r * (1 - a) + 207.0 * a
+                        g = g * (1 - a) + 224.0 * a
+                        b = b * (1 - a) + 255.0 * a
                     }
                     pixels[idx++] = Color.rgb(
                         r.roundToInt().coerceIn(0, 255),

@@ -93,7 +93,7 @@ fun EditTabContent(state: EditorState, toast: (String) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("点击记录", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
             Spacer(Modifier.width(8.dp))
-            Pill("${p.clicks.count { it.enabled }} / ${p.clicks.size} 参与运镜", color = StarColors.Violet300, background = Color(0x269B7BFF))
+            Pill("${p.clicks.count { it.enabled }} / ${p.clicks.size} 参与运镜", color = StarColors.AccentText, background = StarColors.AccentSoft)
         }
         if (p.clicks.isEmpty()) {
             Text(
@@ -106,21 +106,21 @@ fun EditTabContent(state: EditorState, toast: (String) -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(Color(0x0DFFFFFF))
+                        .background(StarColors.Panel)
                         .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
                         .clickable { state.toggleClick(c.id) }
                         .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
-                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(if (c.enabled) Color(0x339B7BFF) else Color(0x14FFFFFF)),
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(if (c.enabled) StarColors.AccentSoft else Color(0xFFF0F2F6)),
                         contentAlignment = Alignment.Center,
                     ) { Text("${i + 1}", color = if (c.enabled) StarColors.Violet300 else StarColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
                         Text("第 ${String.format(Locale.US, "%.1f", c.t)} 秒", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         Text(String.format(Locale.US, "点击位置 %.0f%% × %.0f%%", c.x * 100, c.y * 100), color = StarColors.TextMuted, fontSize = 10.5.sp)
                     }
-                    Pill(if (c.enabled) "运镜" else "已关", color = if (c.enabled) StarColors.Violet300 else StarColors.TextMuted, background = if (c.enabled) Color(0x269B7BFF) else Color(0x14FFFFFF))
+                    Pill(if (c.enabled) "运镜" else "已关", color = if (c.enabled) StarColors.AccentText else StarColors.TextMuted, background = if (c.enabled) StarColors.AccentSoft else Color(0xFFF0F2F6))
                     Spacer(Modifier.width(4.dp))
                     Box(
                         Modifier.size(30.dp).clip(CircleShape).clickable { state.deleteClick(c.id) },
@@ -137,7 +137,7 @@ private fun ActionChip(modifier: Modifier, glyph: GlyphKind, label: String, enab
     Column(
         modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x14FFFFFF))
+            .background(StarColors.Panel)
             .border(1.dp, StarColors.Line, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 10.dp),
@@ -158,7 +158,7 @@ fun SmallChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) 
         fontWeight = FontWeight.SemiBold,
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(Color(0x269B7BFF))
+            .background(StarColors.AccentSoft)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
@@ -195,7 +195,7 @@ fun CaptionTabContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt: 
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) Color(0x269B7BFF) else Color(0x0DFFFFFF))
+                    .background(if (selected) StarColors.AccentSoft else StarColors.Panel)
                     .border(1.dp, if (selected) StarColors.Violet400.copy(alpha = 0.75f) else StarColors.Line, RoundedCornerShape(14.dp))
                     .clickable { state.selectedCaptionId = cap.id }
                     .padding(10.dp)
@@ -243,7 +243,7 @@ private fun CaptionField(value: String, placeholder: String, strong: Boolean, on
             .fillMaxWidth()
             .padding(top = 6.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xCC0B0913))
+            .background(Color(0xFFF6F8FB))
             .border(1.dp, StarColors.Line, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
@@ -289,8 +289,8 @@ fun SceneTabContent(state: EditorState) {
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) Color(0x269B7BFF) else Color(0x0DFFFFFF))
-                            .border(1.dp, if (active) StarColors.Violet400 else StarColors.Line, RoundedCornerShape(14.dp))
+                            .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(14.dp))
                             .clickable { state.applyPreset(preset) }
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -343,14 +343,14 @@ fun SceneTabContent(state: EditorState) {
             Text("字幕颜色", color = StarColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("#FFFFFF", "#FFF6E8", "#F4E6C6", "#C9B8FF", "#8FE3CF", "#FFB86B").forEach { hex ->
+                listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A").forEach { hex ->
                     val active = scene.captionColor.equals(hex, ignoreCase = true)
                     Box(
                         Modifier
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(Color(hex.toColorInt()))
-                            .border(if (active) 2.dp else 1.dp, if (active) StarColors.Star else Color(0x33FFFFFF), CircleShape)
+                            .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
                             .clickable { state.updateScene { it.copy(captionColor = hex) } }
                     )
                 }
@@ -412,7 +412,7 @@ fun MotionTabContent(state: EditorState) {
                     state.updateZoom { it.copy(dwell = nv) }
                 })
             }
-            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), color = Color(0x99120E20)) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), color = StarColors.AccentSoft) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Glyph(GlyphKind.Sparkle, tint = StarColors.Violet300, size = 16.dp, filled = true)
                     Spacer(Modifier.width(8.dp))

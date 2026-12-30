@@ -40,7 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,7 +117,7 @@ fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandWordmark(Modifier.weight(1f))
-                Pill("v0.1.0 · ANDROID", color = StarColors.TextSecondary, background = Color(0x14FFFFFF))
+                Pill("v0.2.0 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
             }
 
             Spacer(Modifier.height(22.dp))
@@ -126,27 +129,28 @@ fun HomeScreen(
                     .clip(RoundedCornerShape(26.dp))
                     .background(
                         Brush.linearGradient(
-                            listOf(Color(0xFF261A4A), Color(0xFF1A1238), Color(0xFF0E0A22)),
+                            listOf(Color(0xFFFFFFFF), Color(0xFFF4F8FF), Color(0xFFE9F0FF)),
                             start = Offset(0f, 0f),
-                            end = Offset(1100f, 900f),
+                            end = Offset(900f, 1100f),
                         )
                     )
-                    .border(1.dp, Color(0x33B49CFF), RoundedCornerShape(26.dp))
+                    .border(1.dp, StarColors.Line, RoundedCornerShape(26.dp))
             ) {
-                // 背景装饰：放大的星与光晕
-                Box(Modifier.fillMaxWidth().height(300.dp)) {
-                    BrandMark(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 10.dp).size(150.dp))
-                }
                 Column(Modifier.padding(22.dp)) {
                     SectionLabel("ANDROID RECORDING & MOTION STUDIO")
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "把屏幕，\n录成一块星幕。",
+                        buildAnnotatedString {
+                            append("把屏幕，\n录成一块")
+                            withStyle(SpanStyle(color = StarColors.Violet500)) { append("星幕") }
+                            append("。")
+                        },
                         fontFamily = MaterialTheme.typography.displaySmall.fontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 33.sp,
-                        lineHeight = 40.sp,
-                        color = StarColors.Star,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 34.sp,
+                        lineHeight = 42.sp,
+                        letterSpacing = (-0.8).sp,
+                        color = StarColors.TextPrimary,
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -164,7 +168,7 @@ fun HomeScreen(
                             enabled = !importing,
                             height = 50.dp,
                             modifier = Modifier.weight(1f),
-                            leading = { Glyph(GlyphKind.Record, tint = Color(0xFF140D2B), size = 16.dp) },
+                            leading = { Glyph(GlyphKind.Record, tint = Color.White, size = 16.dp) },
                         )
                         GhostButton(
                             text = "导入视频",
@@ -274,12 +278,12 @@ fun HomeScreen(
 @Composable
 private fun FeaturePill(text: String) {
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(Color(0x14FFFFFF)).border(1.dp, StarColors.Line, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(StarColors.Panel).border(1.dp, StarColors.Line, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(StarColors.Violet400))
         Spacer(Modifier.width(6.dp))
-        Text(text, color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = StarColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -289,14 +293,14 @@ private fun EmptyProjectCard(onRecord: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0x0FFFFFFF))
+            .background(StarColors.Panel)
             .border(1.dp, StarColors.LineStrong, RoundedCornerShape(20.dp))
             .clickable(onClick = onRecord)
             .padding(vertical = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Color(0x339B7BFF)),
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(StarColors.AccentSoft),
             contentAlignment = Alignment.Center,
         ) { Glyph(GlyphKind.Plus, tint = StarColors.Violet300, size = 22.dp) }
         Spacer(Modifier.height(12.dp))
@@ -312,7 +316,7 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(StarColors.Panel.copy(alpha = 0.9f))
+            .background(StarColors.Panel)
             .border(1.dp, StarColors.Line, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
@@ -330,20 +334,20 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
                         start = Offset(0f, 0f), end = Offset(320f, 220f),
                     )
                 )
-                .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp)),
+                .border(1.dp, StarColors.Line, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             BrandMark(Modifier.size(34.dp))
             Text(
                 project.scene.ratio,
-                color = StarColors.Star,
+                color = Color.White,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
             )
             Text(
                 formatDuration(project.asset.duration),
-                color = StarColors.Star,
+                color = Color.White,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
@@ -366,7 +370,7 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
                 MiniTag(if (count > 0) "$count 次点击运镜" else "手动运镜")
             }
         }
-        IconCircleButton(onClick = onDelete, size = 34.dp, background = Color(0x0FFFFFFF), borderColor = StarColors.Line) {
+        IconCircleButton(onClick = onDelete, size = 34.dp, background = StarColors.Panel, borderColor = StarColors.Line) {
             Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 16.dp)
         }
         Spacer(Modifier.width(4.dp))
@@ -378,10 +382,10 @@ private fun ProjectCard(project: Project, onClick: () -> Unit, onDelete: () -> U
 private fun MiniTag(text: String) {
     Text(
         text,
-        color = StarColors.Violet300,
+        color = StarColors.AccentText,
         fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x269B7BFF)).padding(horizontal = 6.dp, vertical = 2.5.dp),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(StarColors.AccentSoft).padding(horizontal = 6.dp, vertical = 2.5.dp),
     )
 }
 
@@ -390,12 +394,12 @@ private fun FeatureCard(modifier: Modifier, glyph: GlyphKind, title: String, des
     Column(
         modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(StarColors.Panel.copy(alpha = 0.86f))
+            .background(StarColors.Panel)
             .border(1.dp, StarColors.Line, RoundedCornerShape(18.dp))
             .padding(14.dp),
     ) {
         Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Color(0x269B7BFF)),
+            Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(StarColors.AccentSoft),
             contentAlignment = Alignment.Center,
         ) { Glyph(glyph, tint = StarColors.Violet300, size = 18.dp) }
         Spacer(Modifier.height(10.dp))
@@ -415,7 +419,7 @@ fun formatDuration(sec: Double): String {
 fun String.toColorInt(): Int {
     val s = trim().removePrefix("#")
     val full = if (s.length == 3) s.map { "$it$it" }.joinToString("") else s
-    val n = full.take(6).toLongOrNull(16) ?: 0x221742L
+    val n = full.take(6).toLongOrNull(16) ?: 0x22397DL
     return (0xFF000000L or n).toInt()
 }
 
