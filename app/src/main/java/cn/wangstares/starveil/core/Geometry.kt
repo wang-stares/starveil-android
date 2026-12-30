@@ -111,7 +111,16 @@ fun zoomAt(t: Double, clicks: List<ClickEvent>, style: ZoomStyle): ZoomSample {
             fx = lerp(fx, clamp(c.x, 0.0, 1.0), a)
             fy = lerp(fy, clamp(c.y, 0.0, 1.0), a)
         }
-        val effective = if (style.mode == "flow") min(style.scale + 0.08, z) else z
+        // flow 模式：在连续点击之间平移时额外推进 0.08×，镜头更贴近内容；classic 保持克制（与桌面端一致）
+        var panBoost = 0.0
+        if (style.mode == "flow") {
+            for (i in 1 until s.clicks.size) {
+                val c = s.clicks[i]
+                val a = smootherstep(c.t - e.pan * 0.35, c.t + e.pan * 0.65, t)
+                if (a > panBoost) panBoost = a
+            }
+        }
+        val effective = min(3.2, z + 0.08 * panBoost)
         return ZoomSample(effective, fx, fy)
     }
     return ZoomSample(1.0, 0.5, 0.5)
@@ -127,18 +136,21 @@ fun visibleRect(sample: ZoomSample): VisibleRect {
     return VisibleRect(x, y, w, h)
 }
 
-/** 画布宽高：按比例 × 高度取偶数。 */
+/**
+ * 画布宽高：以 1080p 基准尺寸（16:9 = 1920×1080，9:16 = 1080×1920 …）按所选高度档位等比缩放，
+ * 与桌面端 scene.ts / 导出器 canvas_size 完全一致。竖屏选 1080p 得到 1080×1920，而不是 608×1080。
+ */
 fun canvasSize(ratio: String, height: Int): Pair<Int, Int> {
-    val r = when (ratio) {
-        "9:16" -> 9.0 / 16.0
-        "1:1" -> 1.0
-        "4:3" -> 4.0 / 3.0
-        "21:9" -> 21.0 / 9.0
-        else -> 16.0 / 9.0
+    val (bw, bh) = when (ratio) {
+        "9:16" -> 1080.0 to 1920.0
+        "1:1" -> 1080.0 to 1080.0
+        "4:3" -> 1440.0 to 1080.0
+        "21:9" -> 2520.0 to 1080.0
+        else -> 1920.0 to 1080.0
     }
-    val h = height.coerceAtLeast(240)
-    val w = (h * r / 2.0).roundToInt() * 2
-    return Pair(w.coerceAtLeast(16), h)
+    val k = height.coerceAtLeast(240) / 1080.0
+    fun even(v: Double): Int = ((v * k) / 2.0).roundToInt() * 2
+    return Pair(even(bw).coerceAtLeast(16), even(bh).coerceAtLeast(16))
 }
 
 data class StageLayout(

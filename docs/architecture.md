@@ -114,7 +114,7 @@
 
 ## 导出（`export/Exporter.kt`）
 
-- **画幅**：`canvasSize(scene.ratio, options.height)`，宽高取偶数；H.264 编码器 `COLOR_FormatYUV420Flexible`，`BITRATE_MODE_VBR`，码率 `w×h×fps×0.16 × 画质系数`（CRF ≤16 → 2.2，≤18 → 1.7，≤20 → 1.35，≤23 → 1.0，否则 0.7），GOP = 1 秒。
+- **画幅**：`canvasSize(scene.ratio, options.height)` 以 1080p 基准尺寸等比缩放（16:9 → 1920×1080、9:16 → 1080×1920、4:3 → 1440×1080、21:9 → 2520×1080，720p / 2160p 按比例缩放），宽高取偶数；H.264 编码器 `COLOR_FormatYUV420Flexible`，`BITRATE_MODE_VBR`，码率 `w×h×fps×0.16 × 画质系数`（CRF ≤16 → 2.2，≤18 → 1.7，≤20 → 1.35，≤23 → 1.0，否则 0.7），GOP = 1 秒。
 - **逐帧循环**：对每个片段按成片帧序计算成片时间 → `timelineToSource` → `getFrameAtTime(OPTION_CLOSEST)`（失败回退 `OPTION_CLOSEST_SYNC` / 上一帧）→ `FrameRenderer.render` → `getPixels` → `fillYuv`（BT.601 limited，支持任意 `pixelStride` / 行填充）→ `queueInputBuffer(pts = frameIndex × 1e6 / fps)` → 排空编码器输出写入 `MediaMuxer`。
   - **成片时间 vs 源时间（v0.4 修复）**：`srcT = seg.start + localT` 用于取帧与涟漪，`timelineT = frameIndex / outFps`（输出帧序号换算的成片时间，与 PTS 严格一致）用于字幕；旧实现误用 `seg.start + localT`，剪掉片头或分割后字幕在成片里的出现时刻会整体错位。
   - **排空**：写入 EOS 后 `dequeueOutputBuffer` 最多等待 60 × 50ms 再判超时，避免慢编码器偶发失败。
@@ -128,7 +128,7 @@
 
 ## 校验与测试
 
-- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，49 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
+- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，50 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
 - **Android Lint**：`./gradlew lintDebug` 0 error（`windowLightNavigationBar` 标明 `tools:targetApi="27"`；`rememberVideoCover` 不再用 `produceState`）。
 - **构建校验**：`./gradlew assembleDebug` + `aapt dump badging` 核对 `versionCode/versionName`。
 

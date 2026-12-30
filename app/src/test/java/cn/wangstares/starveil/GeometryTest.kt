@@ -71,9 +71,13 @@ class GeometryTest {
     @Test fun canvasSize_commonRatios() {
         assertEquals(Pair(1920, 1080), canvasSize("16:9", 1080))
         assertEquals(Pair(1280, 720), canvasSize("16:9", 720))
-        assertEquals(Pair(608, 1080), canvasSize("9:16", 1080))
+        // 竖屏 1080p 是 1080×1920，与桌面端、预览画布预览尺寸保持一致
+        assertEquals(Pair(1080, 1920), canvasSize("9:16", 1080))
+        assertEquals(Pair(720, 1280), canvasSize("9:16", 720))
+        assertEquals(Pair(2160, 3840), canvasSize("9:16", 2160))
         assertEquals(Pair(720, 720), canvasSize("1:1", 720))
         assertEquals(Pair(1440, 1080), canvasSize("4:3", 1080))
+        assertEquals(Pair(1680, 720), canvasSize("21:9", 720))
         assertEquals(Pair(2520, 1080), canvasSize("21:9", 1080))
         assertEquals(Pair(1920, 1080), canvasSize("未知比例", 1080))
     }
@@ -193,6 +197,19 @@ class GeometryTest {
         val z = zoomAt(2.0, clicks, style)
         assertEquals(0.3, z.fx, 1e-9)
         assertEquals(0.7, z.fy, 1e-9)
+    }
+
+    @Test fun zoomAt_flowModePushesCloserWhilePanning() {
+        val classic = ZoomStyle(scale = 1.9, dwell = 2.4, easing = EASING_SILKY, mode = "classic")
+        val flow = classic.copy(mode = "flow")
+        val clicks = listOf(click(0.5, 0.2, 0.5), click(1.6, 0.8, 0.5))
+        val c = zoomAt(1.8, clicks, classic).z
+        val f = zoomAt(1.8, clicks, flow).z
+        assertTrue("flow($f) 应比 classic($c) 额外推近", f > c + 0.01)
+        assertTrue("flow 倍率不应超过 3.2", f <= 3.2 + 1e-9)
+        // 单次点击没有平移，两种模式完全一致
+        val single = listOf(click(0.5, 0.2, 0.5))
+        assertEquals(zoomAt(1.2, single, classic).z, zoomAt(1.2, single, flow).z, 1e-9)
     }
 
     @Test fun zoomAt_pansBetweenMultipleClicks() {
