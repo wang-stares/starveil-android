@@ -21,6 +21,7 @@ import cn.wangstares.starveil.ui.HomeScreen
 import cn.wangstares.starveil.ui.RecordSetupScreen
 import cn.wangstares.starveil.ui.RecordingScreen
 import cn.wangstares.starveil.ui.theme.StarVeilTheme
+import cn.wangstares.starveil.updater.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,12 +30,19 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val store = (application as StarVeilApplication).store
+        val app = application as StarVeilApplication
+        val store = app.store
+        val updates = app.updates
         setContent {
             StarVeilTheme {
-                StarVeilApp(store)
+                StarVeilApp(store, updates)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as StarVeilApplication).updates.resumePendingInstallIfNeeded(this)
     }
 }
 
@@ -46,7 +54,7 @@ sealed interface Screen {
 }
 
 @Composable
-fun StarVeilApp(store: ProjectStore) {
+fun StarVeilApp(store: ProjectStore, updates: UpdateManager) {
     // 保持 context 引用，供后续扩展使用（如权限状态监听）
     @Suppress("UNUSED_VARIABLE") val ctx = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
@@ -59,7 +67,10 @@ fun StarVeilApp(store: ProjectStore) {
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) {
+        refresh()
+        updates.autoCheckOnLaunch()
+    }
 
     val recording by RecorderController.recording.collectAsState()
     val completed by RecorderController.completedProject.collectAsState()
@@ -99,6 +110,7 @@ fun StarVeilApp(store: ProjectStore) {
             onRefresh = { refresh() },
             onOpen = { screen = Screen.Editor(it.id) },
             onRecord = { screen = Screen.RecordSetup },
+            updates = updates,
         )
         Screen.RecordSetup -> RecordSetupScreen(
             onBack = { screen = Screen.Home },

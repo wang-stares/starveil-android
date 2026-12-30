@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -191,6 +191,28 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
             drawPath(body, tint, style = stroke)
             drawLine(tint, p(0.58f, 0.24f), p(0.76f, 0.42f), sw * 0.8f, StrokeCap.Round)
             drawLine(tint, p(0.24f, h * 0.84f), p(0.78f, h * 0.84f), sw * 0.8f, StrokeCap.Round)
+        }
+        GlyphKind.Download -> {
+            // 向下箭头 + 托盘
+            drawLine(tint, p(0.5f, 0.14f), p(0.5f, 0.62f), sw, StrokeCap.Round)
+            val head = Path().apply { moveTo(w * 0.3f, 0.44f); lineTo(w * 0.5f, 0.66f); lineTo(w * 0.7f, 0.44f) }
+            drawPath(head, tint, style = stroke)
+            val tray = Path().apply { moveTo(w * 0.18f, 0.6f); lineTo(w * 0.18f, 0.84f); lineTo(w * 0.82f, 0.84f); lineTo(w * 0.82f, 0.6f) }
+            drawPath(tray, tint, style = stroke)
+        }
+        GlyphKind.Refresh -> {
+            // 环形刷新箭头
+            drawArc(
+                tint,
+                startAngle = -55f,
+                sweepAngle = 285f,
+                useCenter = false,
+                topLeft = p(0.18f, 0.18f),
+                size = Size(w * 0.64f, h * 0.64f),
+                style = stroke,
+            )
+            val head = Path().apply { moveTo(w * 0.72f, 0.14f); lineTo(w * 0.86f, 0.36f); lineTo(w * 0.62f, 0.38f) }
+            drawPath(head, tint, style = stroke)
         }
     }
 }

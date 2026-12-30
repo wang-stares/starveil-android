@@ -13,19 +13,32 @@ android {
         applicationId = "cn.wangstares.starveil"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.5.0"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        // 固定签名：保证每次 CI 构建出的 APK 证书一致，应用内更新才能覆盖安装。
+        // 这是自分发/开发签名，正式上架应用商店前应替换为你自己的发布密钥。
+        create("stable") {
+            storeFile = rootProject.file("keystore/starveil-dev.jks")
+            storePassword = System.getenv("STARVEIL_STORE_PASSWORD") ?: "starveil-dev"
+            keyAlias = System.getenv("STARVEIL_KEY_ALIAS") ?: "starveil"
+            keyPassword = System.getenv("STARVEIL_KEY_PASSWORD") ?: "starveil-dev"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("stable")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stable")
         }
     }
     compileOptions {

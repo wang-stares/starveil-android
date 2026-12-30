@@ -128,7 +128,7 @@
 
 ## 校验与测试
 
-- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，54 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`FpsTest`（15–60 夹取、连续整数、素材默认帧率、预设合法）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）。纯 Kotlin 逻辑不依赖 Android 运行时。
+- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，54 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`FpsTest`（15–60 夹取、连续整数、素材默认帧率、预设合法）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）、`UpdateLogicTest`（SemVer 比较、Release JSON 解析、速率限制错误、APK 资产选择、digest 解析、URL 白名单、发布说明清理与单位格式化、测速排序）。纯 Kotlin 逻辑不依赖 Android 运行时。
 - **Android Lint**：`./gradlew lintDebug` 0 error（`windowLightNavigationBar` 标明 `tools:targetApi="27"`；`rememberVideoCover` 不再用 `produceState`）。
 - **构建校验**：`./gradlew assembleDebug` + `aapt dump badging` 核对 `versionCode/versionName`。
 
@@ -148,3 +148,10 @@
 - 点击采集仅 Android 15+；其余版本 `clicks` 为空，界面会自动隐藏点击列表并给出说明。
 - 导出过程依赖前台 Activity 存活（应用进程被杀会中断导出，临时文件残留在 `cacheDir`）。
 - 横向 / 竖屏旋转：录制以开始录制时的显示尺寸为准；录制中旋转屏幕可能产生尺寸变化，建议锁定方向演示。
+## 版本更新（v0.5.0）
+
+- **`updater/UpdateLogic.kt`**：纯 Kotlin 逻辑（SemVer 解析比较、GitHub Release JSON 解析、5 个下载源构造与 URL 白名单、SHA-256 digest 解析、发布说明清洗、测速排序），全部可 JVM 单测。
+- **`updater/UpdateManager.kt`**：`StateFlow<UpdateUiState>` 状态机；SharedPreferences 保存自动检查 / 自动下载开关、最近自动检查时间、已下载版本与路径；下载协程使用 `HttpURLConnection`（连接 8s / 读取 8s），并发 `probeSource`（Range 0–262143，连接 4s / 读取 5s），按 `rankProbes` 顺序逐个源尝试；`.part` 文件支持续传，取消时断开连接并清理；完整后校验大小与 SHA-256 并重命名为 `filesDir/updates/StarVeil-v<version>.apk`。
+- **`ui/UpdateDialog.kt`**：全屏居中更新弹窗（版本对比 hero、自动更新开关、更新内容、下载源列表、进度条、错误提示、按阶段切换的按钮），以及首页顶部更新提醒卡；`ui/components/Glyphs.kt` 新增 Download / Refresh 图标。
+- **安装**：`FileProvider`（`${applicationId}.fileprovider`，路径 `res/xml/file_paths.xml` 指向 `filesDir/updates/`）+ `ACTION_VIEW`（`application/vnd.android.package-archive`），首次无「安装未知应用」权限时跳系统授权页，`MainActivity.onResume` 中自动续接安装。
+- **签名**：`app/build.gradle.kts` 的 `signingConfigs.stable` 引用仓库内 `keystore/starveil-dev.jks`（可用 `STARVEIL_STORE_PASSWORD` / `STARVEIL_KEY_ALIAS` / `STARVEIL_KEY_PASSWORD` 覆盖），debug / release 都使用该签名；这是自分发签名，正式上架商店前应替换为自己的发布密钥。

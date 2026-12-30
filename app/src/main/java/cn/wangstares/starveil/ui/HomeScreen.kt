@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,8 +52,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.BuildConfig
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.updater.UpdateManager
 import cn.wangstares.starveil.ui.components.BrandMark
 import cn.wangstares.starveil.ui.components.BrandWordmark
 import cn.wangstares.starveil.ui.components.GhostButton
@@ -77,8 +81,11 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onOpen: (Project) -> Unit,
     onRecord: () -> Unit,
+    updates: UpdateManager,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val updateState by updates.state.collectAsState()
     var toast by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Project?>(null) }
@@ -121,7 +128,33 @@ fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandWordmark(Modifier.weight(1f))
-                Pill("v0.4.3 · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                val hasUpdate = updateState.info?.available == true || updateState.readyVersion != null
+                Box {
+                    IconCircleButton(
+                        onClick = { updates.openDialog() },
+                        size = 38.dp,
+                        background = if (hasUpdate) StarColors.AccentSoft else StarColors.Panel,
+                        borderColor = if (hasUpdate) Color(0x332E6BFF) else StarColors.Line,
+                    ) {
+                        Glyph(
+                            GlyphKind.Download,
+                            tint = if (hasUpdate) StarColors.Violet500 else StarColors.TextSecondary,
+                            size = 17.dp,
+                        )
+                    }
+                    if (hasUpdate) {
+                        Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(StarColors.Violet500))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.clip(RoundedCornerShape(50)).clickable { updates.openDialog() }) {
+                    Pill("v${BuildConfig.VERSION_NAME} · ANDROID", color = StarColors.AccentText, background = StarColors.AccentSoft)
+                }
+            }
+
+            if (shouldShowUpdateBanner(updateState)) {
+                Spacer(Modifier.height(12.dp))
+                UpdateBanner(updateState) { updates.openDialog() }
             }
 
             Spacer(Modifier.height(22.dp))
@@ -251,6 +284,19 @@ fun HomeScreen(
             Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 26.dp)) {
                 ToastPill(toast!!)
             }
+        }
+
+        if (updateState.dialogOpen) {
+            UpdateDialog(
+                state = updateState,
+                onDismiss = { updates.closeDialog() },
+                onCheck = { updates.check(manual = true) },
+                onDownload = { updates.startDownload() },
+                onCancel = { updates.cancelDownload() },
+                onInstall = { updates.install(context) },
+                onAutoCheck = { updates.setAutoCheck(it) },
+                onAutoDownload = { updates.setAutoDownload(it) },
+            )
         }
     }
 
