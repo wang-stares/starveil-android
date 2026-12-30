@@ -17,11 +17,18 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import cn.wangstares.starveil.core.ProjectStore
-import cn.wangstares.starveil.core.clampFps
+import cn.wangstares.starveil.core.TimelineHit
+import cn.wangstares.starveil.core.TransitionState
+import cn.wangstares.starveil.core.activeFrameSpans
+import cn.wangstares.starveil.core.buildFrameLayout
 import cn.wangstares.starveil.core.canvasSize
+import cn.wangstares.starveil.core.clampFps
+import cn.wangstares.starveil.core.frameHit
+import cn.wangstares.starveil.core.needsOriginalAudioMix
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.model.ExportOptions
 import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.render.ClipInput
 import cn.wangstares.starveil.render.FrameRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -89,9 +96,10 @@ object Exporter {
         isCancelled: () -> Boolean,
     ): ExportResult {
         if (timelineDuration(project) <= 0.05) throw IllegalStateException("时间线为空，无法导出音频")
-        if (project.music != null) {
-            val musicFile = store.musicFile(project)
-                ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+        if (project.music != null || needsOriginalAudioMix(project)) {
+            val musicFile = if (project.music != null) {
+                store.musicFile(project) ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+            } else null
             val mixed = File(context.cacheDir, "starveil_audio_$stamp.m4a")
             try {
                 onProgress(Progress(5, "准备音轨"))
@@ -169,9 +177,8 @@ object Exporter {
         val canvas = Canvas(outBitmap)
         val pixels = IntArray(W * H)
 
-        val totalFrames: Long = project.segments.sumOf { seg ->
-            max(0L, ((seg.end - seg.start).coerceAtLeast(0.0) * outFps).roundToLong())
-        }
+        val frameSpans = buildFrameLayout(project.segments, outFps.toDouble())
+        val totalFrames: Long = frameSpans.lastOrNull()?.endF ?: 0L
         if (totalFrames <= 0) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
 
         val temp = File(context.cacheDir, "starveil_export_$stamp.mp4")
@@ -209,7 +216,6 @@ object Exporter {
         var mixedAudioCopy = false
         var retriever: MediaMetadataRetriever? = null
         val bufferInfo = MediaCodec.BufferInfo()
-        var lastFrame: Bitmap? = null
         var yuv: ByteArray? = null
 
         fun drain(endOfStream: Boolean) {
@@ -248,13 +254,14 @@ object Exporter {
         try {
             muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             // 音轨先登记（格式固定），最后再写入采样
-            if (project.music != null) {
-                // 有配乐：先混合原声 + 配乐并编码成 AAC 临时 M4A，再把整条混音轨复用进成片
-                val musicFile = store.musicFile(project)
-                    ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+            if (project.music != null || (!project.audioMute && project.asset.hasAudio && needsOriginalAudioMix(project))) {
+                // 有配乐，或原声带变速 / 转场淡化 / 音量改动：走混音管线生成一条 AAC 临时 M4A 再复用进成片
+                val musicFile = if (project.music != null) {
+                    store.musicFile(project) ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+                } else null
                 val mixed = File(context.cacheDir, "starveil_mix_$stamp.m4a")
                 mixedAudioFile = mixed
-                onProgress(Progress(1, "混合配乐"))
+                onProgress(Progress(1, if (musicFile != null) "混合配乐" else "处理原声"))
                 AudioMixPipeline.buildMixedM4a(
                     context = context,
                     project = project,
@@ -295,52 +302,63 @@ object Exporter {
 
             var frameIndex = 0L
             var lastPercent = -1
-            for (seg in project.segments) {
-                val segFrames = max(0L, ((seg.end - seg.start).coerceAtLeast(0.0) * outFps).roundToLong())
-                if (segFrames == 0L) continue
-                for (j in 0 until segFrames) {
-                    if (isCancelled()) throw ExportCancelled()
-                    val localT = j.toDouble() / outFps
-                    val srcT = (seg.start + localT).coerceAtMost(seg.end)
-                    // 成片时间线时间 = 已输出帧数 / 帧率；不能直接用源时间 seg.start，
-                    // 否则剪掉片头或分割后字幕/叠加层在成片里的出现时刻会整体错位。
-                    val timelineT = frameIndex.toDouble() / outFps
-                    val timeUs = (srcT * 1_000_000.0).toLong()
-                    var frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    if (frame == null) frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    if (frame != null) {
-                        lastFrame?.recycle()
-                        lastFrame = frame
-                    }
-                    val src = lastFrame
-                    canvas.save()
-                    renderer.render(canvas, srcT, timelineT, src)
-                    canvas.restore()
-                    outBitmap.getPixels(pixels, 0, W, 0, 0, W, H)
+            fun fetchFrameAt(srcT: Double): Bitmap? {
+                val timeUs = (srcT.coerceAtLeast(0.0) * 1_000_000.0).toLong()
+                val r = retriever!!
+                return retrieverFrame(r, timeUs)
+            }
+            for (fi in 0L until totalFrames) {
+                if (isCancelled()) throw ExportCancelled()
+                val active = activeFrameSpans(frameSpans, fi)
+                if (active.isEmpty()) continue
+                val fps = outFps.toDouble()
+                val timelineT = fi / fps
+                val hits: List<TimelineHit> = active.map { si ->
+                    frameHit(project.segments, frameSpans[si], fi, fps)
+                }
+                val bitmaps = ArrayList<Bitmap?>(hits.size)
+                for (hit in hits) bitmaps.add(fetchFrameAt(hit.sourceT))
+                val clips = hits.mapIndexed { i, h -> ClipInput(h, bitmaps[i]) }
+                val transition: TransitionState? = if (hits.size == 2) {
+                    val nextSpan = frameSpans[active[1]]
+                    if (nextSpan.tdF > 0 && fi >= nextSpan.startF && fi < nextSpan.startF + nextSpan.tdF) {
+                        TransitionState(
+                            prev = hits[0],
+                            next = hits[1],
+                            type = nextSpan.transitionType,
+                            progress = (fi - nextSpan.startF).toDouble() / nextSpan.tdF.toDouble(),
+                            duration = nextSpan.tdF / fps,
+                        )
+                    } else null
+                } else null
+                canvas.save()
+                renderer.render(canvas, timelineT, clips, transition)
+                canvas.restore()
+                for (b in bitmaps) b?.recycle()
+                outBitmap.getPixels(pixels, 0, W, 0, 0, W, H)
 
-                    // 送入编码器
-                    var queued = false
-                    while (!queued) {
-                        if (isCancelled()) throw ExportCancelled()
-                        val inIdx = codec.dequeueInputBuffer(20_000)
-                        if (inIdx >= 0) {
-                            val image = codec.getInputImage(inIdx)
-                                ?: throw IllegalStateException("当前设备的编码器不支持逐帧写入（getInputImage 为空）")
-                            yuv = fillYuv(image, pixels, W, H, yuv)
-                            val ptsUs = frameIndex * 1_000_000L / outFps
-                            codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
-                            queued = true
-                        } else {
-                            drain(false)
-                        }
+                // 送入编码器
+                var queued = false
+                while (!queued) {
+                    if (isCancelled()) throw ExportCancelled()
+                    val inIdx = codec.dequeueInputBuffer(20_000)
+                    if (inIdx >= 0) {
+                        val image = codec.getInputImage(inIdx)
+                            ?: throw IllegalStateException("当前设备的编码器不支持逐帧写入（getInputImage 为空）")
+                        yuv = fillYuv(image, pixels, W, H, yuv)
+                        val ptsUs = fi * 1_000_000L / outFps
+                        codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                        queued = true
+                    } else {
+                        drain(false)
                     }
-                    drain(false)
-                    frameIndex++
-                    val percent = 2 + ((frameIndex.toDouble() / totalFrames) * 93.0).toInt()
-                    if (percent != lastPercent) {
-                        lastPercent = percent
-                        onProgress(Progress(percent.coerceIn(0, 96), "合成画面 $frameIndex / $totalFrames"))
-                    }
+                }
+                drain(false)
+                frameIndex = fi + 1
+                val percent = 2 + ((frameIndex.toDouble() / totalFrames) * 93.0).toInt()
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress(Progress(percent.coerceIn(0, 96), "合成画面 $frameIndex / $totalFrames"))
                 }
             }
 
@@ -395,7 +413,6 @@ object Exporter {
             runCatching { extractor?.release() }
             runCatching { mixedAudioFile?.delete() }
             runCatching { retriever?.release() }
-            lastFrame?.recycle()
             outBitmap.recycle()
         }
     }
@@ -466,6 +483,10 @@ object Exporter {
     }
 
     /* ------------------------------ 工具 ------------------------------ */
+
+    private fun retrieverFrame(r: MediaMetadataRetriever, timeUs: Long): Bitmap? =
+        runCatching { r.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
+            ?: runCatching { r.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
 
     private fun findTrack(extractor: MediaExtractor, prefix: String): Int? {
         for (i in 0 until extractor.trackCount) {

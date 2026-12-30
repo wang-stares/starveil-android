@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -34,8 +35,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.TRANSITIONS
+import cn.wangstares.starveil.core.buildTimelineLayout
 import cn.wangstares.starveil.core.buildZoomSessions
-import cn.wangstares.starveil.core.timelineStarts
+import cn.wangstares.starveil.core.clipSpeed
+import cn.wangstares.starveil.core.defaultTransition
+import cn.wangstares.starveil.core.sanitizeCrop
 import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.editor.EditorState
 import cn.wangstares.starveil.editor.sourceToTimeline
@@ -48,6 +53,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val RULER_H = 22.dp
 private val MAIN_H = 58.dp
@@ -130,12 +136,14 @@ fun EditorTimeline(
                         val selIdx = p0.segments.indexOfFirst { it.id == selId }
                         val selSeg = p0.segments.getOrNull(selIdx)
                         if (selSeg != null && down.position.y in mainTop..mainBottom) {
-                            val starts = timelineStarts(p0.segments)
-                            val sx0 = cx + ((starts[selIdx] - t0) * pps0).toFloat()
-                            val sx1 = cx + ((starts[selIdx] + (selSeg.end - selSeg.start) - t0) * pps0).toFloat()
-                            if (abs(down.position.x - sx0) <= handlePx) mode = 1
-                            else if (abs(down.position.x - sx1) <= handlePx) mode = 2
-                            if (mode != 0) state.beginGestureEdit()
+                            val selSpan = buildTimelineLayout(p0.segments).spans.getOrNull(selIdx)
+                            if (selSpan != null) {
+                                val sx0 = cx + ((selSpan.start - t0) * pps0).toFloat()
+                                val sx1 = cx + ((selSpan.end - t0) * pps0).toFloat()
+                                if (abs(down.position.x - sx0) <= handlePx) mode = 1
+                                else if (abs(down.position.x - sx1) <= handlePx) mode = 2
+                                if (mode != 0) state.beginGestureEdit()
+                            }
                         }
 
                         // 命中测试：字幕条（先看已选中字幕的左右手柄，再看字幕本体）
@@ -219,8 +227,9 @@ fun EditorTimeline(
                                 1 -> {
                                     totalDx += dx
                                     if (selSeg != null) {
-                                        val delta = (totalDx / ppsNow).toDouble()
-                                        val ns = (selSeg.start + delta).coerceIn(0.0, selSeg.end - 0.25)
+                                        val speed = clipSpeed(selSeg)
+                                        val deltaOut = (totalDx / ppsNow).toDouble()
+                                        val ns = (selSeg.start + deltaOut * speed).coerceIn(0.0, selSeg.end - 0.25)
                                         state.gestureEdit { p ->
                                             p.copy(segments = p.segments.map { if (it.id == selSeg.id) it.copy(start = ns) else it })
                                         }
@@ -231,17 +240,17 @@ fun EditorTimeline(
                                 2 -> {
                                     totalDx += dx
                                     if (selSeg != null) {
-                                        val delta = (totalDx / ppsNow).toDouble()
+                                        val speed = clipSpeed(selSeg)
+                                        val deltaOut = (totalDx / ppsNow).toDouble()
                                         val maxEnd = max(selSeg.start + 0.25, state.project.asset.duration)
-                                        var ne = (selSeg.end + delta).coerceIn(selSeg.start + 0.25, maxEnd)
-                                        // 片尾靠近播放头时间时吸附
+                                        var ne = (selSeg.end + deltaOut * speed).coerceIn(selSeg.start + 0.25, maxEnd)
+                                        // 片尾靠近播放头时间时吸附（按倍速换算回源时间）
                                         val snapTol = 8.dp.toPx() / ppsNow
-                                        val segTlStart = timelineStarts(state.project.segments).getOrNull(selIdx)
-                                        if (segTlStart != null) {
-                                            val segTlEnd = segTlStart + (ne - selSeg.start)
+                                        val spanNow = buildTimelineLayout(state.project.segments).spans.getOrNull(selIdx)
+                                        if (spanNow != null) {
+                                            val segTlEnd = spanNow.start + (ne - selSeg.start) / speed
                                             if (abs(segTlEnd - state.t) <= snapTol) {
-                                                // 让成片时间里的片尾正好落在播放头上
-                                                ne = (ne + (state.t - segTlEnd)).coerceIn(selSeg.start + 0.25, maxEnd)
+                                                ne = (ne + (state.t - segTlEnd) * speed).coerceIn(selSeg.start + 0.25, maxEnd)
                                             }
                                         }
                                         state.gestureEdit { p ->
@@ -348,10 +357,38 @@ fun EditorTimeline(
                                 else -> {
                                     state.playing = false
                                     if (y in mainTop..mainBottom) {
-                                        val hit = timelineToSource(p.segments, tt)
-                                        if (hit != null) state.selectedSegmentId = hit.segmentId
+                                        // 片段接缝顶部的小按钮：空接缝点一下加 0.5s 叠化，已有转场点一下选中后段
+                                        val layout = buildTimelineLayout(p.segments)
+                                        val seamTopBottom = mainTop + 24.dp.toPx()
+                                        var seamIdx = -1
+                                        if (y <= seamTopBottom) {
+                                            var best = 14.dp.toPx()
+                                            for (si in 1 until layout.spans.size) {
+                                                val sp = layout.spans[si]
+                                                val sx = cx + ((sp.start - t0) * pps0).toFloat()
+                                                val d = abs(down.position.x - sx)
+                                                if (d <= best) { best = d; seamIdx = si }
+                                            }
+                                        }
+                                        if (seamIdx >= 0) {
+                                            val sp = layout.spans[seamIdx]
+                                            val nextSeg = p.segments[seamIdx]
+                                            if (nextSeg.transition.type == "none") {
+                                                state.setTransition(seamIdx, "dissolve")
+                                                hint = "已添加 0.5s 叠化转场"
+                                                state.seekTo(sp.start.coerceIn(0.0, state.duration))
+                                            } else {
+                                                state.selectSegment(nextSeg.id)
+                                                state.seekTo((sp.start + sp.transitionDuration * 0.5).coerceIn(0.0, state.duration))
+                                            }
+                                        } else {
+                                            val hit = timelineToSource(p.segments, tt)
+                                            if (hit != null) state.selectSegment(hit.segmentId)
+                                            state.seekTo(tt.coerceIn(0.0, state.duration))
+                                        }
+                                    } else {
+                                        state.seekTo(tt.coerceIn(0.0, state.duration))
                                     }
-                                    state.seekTo(tt.coerceIn(0.0, state.duration))
                                 }
                             }
                         }
@@ -412,14 +449,15 @@ fun EditorTimeline(
             trackBg(capTop, capHpx)
             trackBg(evTop, evHpx)
 
-            /* ---------------- 主轨：胶片缩略图 ---------------- */
-            val starts = timelineStarts(proj.segments)
+            /* ---------------- 主轨：胶片缩略图（按变速 / 转场后的时间线 span 绘制） ---------------- */
+            val layout = buildTimelineLayout(proj.segments)
+            val spans = layout.spans
             val padY = 2.dp.toPx()
             proj.segments.forEachIndexed { i, seg ->
-                val len = max(0.0, seg.end - seg.start)
-                if (len <= 0.0) return@forEachIndexed
-                val x0 = xOf(starts[i])
-                val x1 = xOf(starts[i] + len)
+                val sp = spans.getOrNull(i) ?: return@forEachIndexed
+                if (sp.duration <= 0.0) return@forEachIndexed
+                val x0 = xOf(sp.start)
+                val x1 = xOf(sp.end)
                 if (x1 < -4f || x0 > w + 4f) return@forEachIndexed
                 val left = x0 + 1.5.dp.toPx()
                 val right = x1 - 1.5.dp.toPx()
@@ -440,6 +478,7 @@ fun EditorTimeline(
                 clipPath(segClip) {
                     drawRect(Color(0xFFDDE6F8), Offset(left, top), Size(right - left, bottom - top))
                     if (frames.isNotEmpty() && assetDuration > 0.05) {
+                        val speed = clipSpeed(seg)
                         val bucketDur = assetDuration / frames.size
                         val firstBucket = floor(seg.start / bucketDur).toInt().coerceIn(0, frames.size - 1)
                         val lastBucket = floor((seg.end - 1e-6) / bucketDur).toInt().coerceIn(0, frames.size - 1)
@@ -447,8 +486,11 @@ fun EditorTimeline(
                         for (b in firstBucket..lastBucket) {
                             val bStart = b * bucketDur
                             val bEnd = (b + 1) * bucketDur
-                            val tlA = starts[i] + (max(seg.start, bStart) - seg.start)
-                            val tlB = starts[i] + (min(seg.end, bEnd) - seg.start)
+                            val srcA = max(seg.start, bStart)
+                            val srcB = min(seg.end, bEnd)
+                            if (srcB <= srcA) continue
+                            val tlA = sp.start + (srcA - seg.start) / speed
+                            val tlB = sp.start + (srcB - seg.start) / speed
                             val bx0 = max(left, xOf(tlA))
                             val bx1 = min(right, xOf(tlB))
                             if (bx1 - bx0 < 0.5f) continue
@@ -466,6 +508,38 @@ fun EditorTimeline(
                         }
                     }
                 }
+
+                // 片段属性徽标：倍速 / 裁剪 / 旋转 / 动画
+                val badges = ArrayList<String>(4)
+                if (abs(sp.speed - 1.0) > 0.01) {
+                    badges.add(
+                        if (abs(sp.speed - sp.speed.roundToInt()) < 0.01) "${sp.speed.roundToInt()}×"
+                        else String.format(Locale.US, "%.2f×", sp.speed)
+                    )
+                }
+                val crop = sanitizeCrop(seg.crop)
+                if (crop.w < 0.995 || crop.h < 0.995) badges.add("裁")
+                if (abs(seg.rotation) > 0.5) badges.add("转")
+                if (seg.enter.type != "none" || seg.exit.type != "none") badges.add("动")
+                if (badges.isNotEmpty()) {
+                    textPaint.textSize = 8.5.sp.toPx()
+                    textPaint.color = Color.White.toArgb()
+                    val label = badges.joinToString(" · ")
+                    val tw = textPaint.measureText(label)
+                    val bw = tw + 8.dp.toPx()
+                    val bh = 15.dp.toPx()
+                    val bx = left + 4.dp.toPx()
+                    val by = top + 4.dp.toPx()
+                    drawRoundRect(Color(0xB3000000), Offset(bx, by), Size(bw, bh), CornerRadius(4.dp.toPx()))
+                    drawContext.canvas.nativeCanvas.drawText(label, bx + 4.dp.toPx(), by + bh * 0.74f, textPaint)
+                }
+
+                // 入场动画片段左侧淡入提示条
+                if (seg.enter.type != "none") {
+                    val animW = min(right - left, 8.dp.toPx())
+                    drawRect(Color(0x66FFFFFF), Offset(left, bottom - min(bottom - top, 6.dp.toPx())), Size(animW, min(bottom - top, 6.dp.toPx())))
+                }
+
                 // 选中态：蓝色描边 + 白色左右手柄
                 if (seg.id == state.selectedSegmentId) {
                     drawRoundRect(
@@ -483,6 +557,33 @@ fun EditorTimeline(
                             Offset(ex - 1.dp.toPx(), hy + hh * 0.28f), Size(2.dp.toPx(), hh * 0.44f), CornerRadius(1.dp.toPx()),
                         )
                     }
+                }
+            }
+
+            // 片段接缝：已有转场显示类型 + 时长，空接缝显示「＋」快捷入口
+            for (si in 1 until spans.size) {
+                val sp = spans[si]
+                val seamX = xOf(sp.start)
+                if (seamX < -30.dp.toPx() || seamX > w + 30.dp.toPx()) continue
+                val hasTrans = sp.transitionDuration > 0.0 && sp.transitionType != "none"
+                val cy = mainTop + 11.dp.toPx()
+                if (hasTrans) {
+                    val label = (TRANSITIONS.firstOrNull { it.id == sp.transitionType }?.label ?: sp.transitionType) +
+                        " " + String.format(Locale.US, "%.1fs", sp.transitionDuration)
+                    textPaint.textSize = 8.5.sp.toPx()
+                    textPaint.color = Color.White.toArgb()
+                    val tw = textPaint.measureText(label)
+                    val bw = tw + 12.dp.toPx()
+                    val bh = 16.dp.toPx()
+                    drawRoundRect(Color(0xE62A2140), Offset(seamX - bw / 2f, cy - bh / 2f), Size(bw, bh), CornerRadius(5.dp.toPx()))
+                    drawRoundRect(StarColors.Violet500, Offset(seamX - bw / 2f, cy - bh / 2f), Size(bw, bh), CornerRadius(5.dp.toPx()), style = Stroke(1.dp.toPx()))
+                    drawContext.canvas.nativeCanvas.drawText(label, seamX - tw / 2f, cy + textPaint.textSize * 0.34f, textPaint)
+                } else {
+                    val r = 6.dp.toPx()
+                    drawCircle(Color.White, radius = r, center = Offset(seamX, cy))
+                    drawCircle(StarColors.Violet500.copy(alpha = 0.75f), radius = r, center = Offset(seamX, cy), style = Stroke(1.2.dp.toPx()))
+                    drawLine(StarColors.Violet500, Offset(seamX - r * 0.48f, cy), Offset(seamX + r * 0.48f, cy), 1.4.dp.toPx())
+                    drawLine(StarColors.Violet500, Offset(seamX, cy - r * 0.48f), Offset(seamX, cy + r * 0.48f), 1.4.dp.toPx())
                 }
             }
 
@@ -549,7 +650,7 @@ fun EditorTimeline(
             val sessions = buildZoomSessions(proj.clicks, proj.zoom)
             sessions.forEach { s ->
                 val tlStart = sourceToTimeline(proj.segments, s.start) ?: return@forEach
-                val tlEnd = tlStart + (s.end - s.start)
+                val tlEnd = sourceToTimeline(proj.segments, s.end) ?: (tlStart + (s.end - s.start))
                 val x0 = xOf(tlStart)
                 val x1 = xOf(tlEnd)
                 if (x1 < -4f || x0 > w + 4f) return@forEach

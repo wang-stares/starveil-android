@@ -26,8 +26,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import cn.wangstares.starveil.core.timelineToSource
+import cn.wangstares.starveil.core.timelineHits
 import cn.wangstares.starveil.model.Project
+import cn.wangstares.starveil.render.ClipInput
 import cn.wangstares.starveil.render.FrameRenderer
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,8 @@ class PreviewEngine(private val videoPath: String, private val bgDir: File? = nu
     private var out: Bitmap? = null
     private var lastVideoFrame: Bitmap? = null
     private var lastFrameSrcT: Double = Double.NaN
+    private var secondVideoFrame: Bitmap? = null
+    private var secondFrameSrcT: Double = Double.NaN
     private var closed = false
 
     @Synchronized
@@ -64,36 +67,56 @@ class PreviewEngine(private val videoPath: String, private val bgDir: File? = nu
                 // 只有输出尺寸变化时才丢弃已取的源帧；改场景/改字幕时播放头没动，不必重新向系统要帧
                 lastVideoFrame = null
                 lastFrameSrcT = Double.NaN
+                secondVideoFrame = null
+                secondFrameSrcT = Double.NaN
             }
             cachedW = width
             cachedH = height
         }
         val bmp = out ?: return null
         val canvas = Canvas(bmp)
-        val hit = timelineToSource(project.segments, timelineT)
-        if (hit == null) {
-            renderer!!.render(canvas, -100.0, timelineT, null)
+        val res = timelineHits(project.segments, timelineT)
+        val tr = res.transition
+        if (tr != null) {
+            val prevFrame = frameAt(tr.prev.sourceT, 0)
+            val nextFrame = frameAt(tr.next.sourceT, 1)
+            renderer!!.render(
+                canvas, timelineT,
+                listOf(ClipInput(tr.prev, prevFrame), ClipInput(tr.next, nextFrame)),
+                tr
+            )
         } else {
-            val frame = frameAt(hit.sourceT)
-            renderer!!.render(canvas, hit.sourceT, timelineT, frame)
+            val hit = res.hits.lastOrNull()
+            if (hit == null) {
+                renderer!!.render(canvas, timelineT, emptyList(), null)
+            } else {
+                val frame = frameAt(hit.sourceT, 0)
+                renderer!!.render(canvas, timelineT, listOf(ClipInput(hit, frame)), null)
+            }
         }
         return bmp
     }
 
-    private fun frameAt(srcT: Double): Bitmap? {
-        val r = retriever ?: return lastVideoFrame
-        // 同一源时间（误差 1ms 内）直接复用上一帧：暂停调滑杆、拖字幕时省掉一次耗时 seek
-        if (lastVideoFrame != null && !lastFrameSrcT.isNaN() && kotlin.math.abs(srcT - lastFrameSrcT) < 0.001) {
-            return lastVideoFrame
-        }
+    private fun frameAt(srcT: Double, slot: Int): Bitmap? {
+        val r = retriever ?: return if (slot == 0) lastVideoFrame else secondVideoFrame
+        val cachedFrame = if (slot == 0) lastVideoFrame else secondVideoFrame
+        val cachedT = if (slot == 0) lastFrameSrcT else secondFrameSrcT
+        // 同一源时间（误差 1ms 内）直接复用：暂停调滑杆、拖字幕、转场静止时省掉耗时 seek
+        if (cachedFrame != null && !cachedT.isNaN() && kotlin.math.abs(srcT - cachedT) < 0.001) return cachedFrame
         val us = (srcT.coerceAtLeast(0.0) * 1_000_000).toLong()
         val frame = runCatching { r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
             ?: runCatching { r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
         if (frame != null) {
-            lastVideoFrame = frame
-            lastFrameSrcT = srcT
+            if (slot == 0) {
+                lastVideoFrame = frame
+                lastFrameSrcT = srcT
+            } else {
+                secondVideoFrame = frame
+                secondFrameSrcT = srcT
+            }
+            return frame
         }
-        return frame ?: lastVideoFrame
+        return cachedFrame
     }
 
     @Synchronized
@@ -105,6 +128,8 @@ class PreviewEngine(private val videoPath: String, private val bgDir: File? = nu
         out = null
         lastVideoFrame = null
         lastFrameSrcT = Double.NaN
+        secondVideoFrame = null
+        secondFrameSrcT = Double.NaN
     }
 }
 

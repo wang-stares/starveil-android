@@ -20,10 +20,42 @@ data class ClickEvent(
 )
 
 @Serializable
+data class CropRect(
+    val x: Double = 0.0,
+    val y: Double = 0.0,
+    val w: Double = 1.0,
+    val h: Double = 1.0,
+)
+
+@Serializable
+data class ClipAnimation(
+    val type: String = "none",
+    val duration: Double = 0.5,
+)
+
+@Serializable
+data class ClipTransition(
+    val type: String = "none",
+    val duration: Double = 0.5,
+)
+
+@Serializable
 data class Segment(
     val id: String,
     val start: Double,
     val end: Double,
+    /** 片段倍速（0.25×–4×），变速时成片时长按倍速缩放。 */
+    val speed: Double = 1.0,
+    /** 裁剪取景：x/y/w/h 为原画面 0–1 比例。 */
+    val crop: CropRect = CropRect(),
+    /** 画面旋转角度（-45°–45°），超出画面时自动 cover 放大。 */
+    val rotation: Double = 0.0,
+    /** 入场动画。 */
+    val enter: ClipAnimation = ClipAnimation(),
+    /** 出场动画。 */
+    val exit: ClipAnimation = ClipAnimation(),
+    /** 切入本片段时的转场（与上一段重叠播放）。 */
+    val transition: ClipTransition = ClipTransition(),
 )
 
 @Serializable
@@ -101,6 +133,8 @@ data class MusicTrack(
     val duration: Double = 0.0,
     val volume: Double = 80.0,
     val libraryId: String = "",
+    val fadeIn: Double = 0.0,
+    val fadeOut: Double = 0.0,
 )
 
 @Serializable
@@ -135,6 +169,8 @@ data class Project(
     val scene: Scene = Scene(),
     val zoom: ZoomStyle = ZoomStyle(),
     val audioMute: Boolean = false,
+    /** 原声音量百分比 0–200。 */
+    val originalVolume: Double = 100.0,
     val music: MusicTrack? = null,
 )
 

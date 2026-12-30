@@ -1,6 +1,8 @@
 package cn.wangstares.starveil.core
 
+import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Segment
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -15,12 +17,29 @@ const val MIX_PEAK_LIMIT = 31456
 fun mixFrameCount(durationSeconds: Double): Long =
     if (durationSeconds <= 0.0) 0L else (durationSeconds * MIX_SAMPLE_RATE).roundToLong()
 
-/** 主时间线每段在混音 PCM 中的输出帧数，按时间线顺序累计。 */
+/** 主时间线每段在混音 PCM 中的输出帧数（考虑变速），按时间线顺序累计。 */
 fun segmentMixFrameCounts(segments: List<Segment>): List<Long> =
-    segments.map { seg ->
-        val len = (seg.end - seg.start).coerceAtLeast(0.0)
-        (len * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
+    buildTimelineLayout(segments).spans.map { sp ->
+        (sp.duration * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
     }
+
+/** 原声是否需要走混音管线：变速、转场交叉淡化或原声音量改动任一命中。 */
+fun needsOriginalAudioMix(project: Project): Boolean {
+    if (!project.audioMute && abs(project.originalVolume - 100.0) > 1e-6) return true
+    val segs = project.segments
+    for ((i, seg) in segs.withIndex()) {
+        if (abs(clipSpeed(seg) - 1.0) > 1e-6) return true
+        if (effectiveTransitionDuration(segs, i) > 0.001) return true
+    }
+    return false
+}
+
+/** 原生 PCM 输出帧数：变速后 segments 的时长（浮点）乘以采样率。 */
+fun stretchedFrameCount(srcFrames: Long, speed: Double): Long =
+    if (srcFrames <= 0L) 0L else (srcFrames / clipSpeedValue(speed)).roundToLong().coerceAtLeast(1L)
+
+private fun clipSpeedValue(speed: Double): Double =
+    if (!speed.isFinite()) 1.0 else speed.coerceIn(SPEED_MIN, SPEED_MAX)
 
 /** 配乐循环取帧：超出配乐长度后从头再来。 */
 fun loopFrameIndex(frame: Long, musicFrames: Long): Long =

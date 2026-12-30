@@ -311,35 +311,3 @@ fun hexRgb(hex: String): DoubleArray {
         (n and 0xFF).toDouble(),
     )
 }
-
-/* ------------------------------ 时间线 ------------------------------ */
-
-fun timelineDuration(project: Project): Double =
-    project.segments.sumOf { max(0.0, it.end - it.start) }
-
-data class TimelineHit(val index: Int, val sourceT: Double, val localT: Double, val segmentId: String)
-
-/** 成片时间 → 源时间。 */
-fun timelineToSource(segments: List<Segment>, t: Double): TimelineHit? {
-    var acc = 0.0
-    for ((i, s) in segments.withIndex()) {
-        val len = max(0.0, s.end - s.start)
-        if (len <= 0.0) continue
-        if (t <= acc + len || i == segments.lastIndex) {
-            val local = clamp(t - acc, 0.0, len)
-            return TimelineHit(i, s.start + local, local, s.id)
-        }
-        acc += len
-    }
-    return null
-}
-
-fun timelineStarts(segments: List<Segment>): List<Double> {
-    val out = ArrayList<Double>(segments.size)
-    var acc = 0.0
-    for (s in segments) {
-        out.add(acc)
-        acc += max(0.0, s.end - s.start)
-    }
-    return out
-}

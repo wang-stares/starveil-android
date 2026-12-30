@@ -11,9 +11,10 @@ import android.os.Build
 import cn.wangstares.starveil.core.MIX_BYTES_PER_FRAME
 import cn.wangstares.starveil.core.MIX_CHANNELS
 import cn.wangstares.starveil.core.MIX_SAMPLE_RATE
+import cn.wangstares.starveil.core.buildTimelineLayout
+import cn.wangstares.starveil.core.effectiveTransitionDuration
 import cn.wangstares.starveil.core.mixFrameCount
 import cn.wangstares.starveil.core.mixSample
-import cn.wangstares.starveil.core.segmentMixFrameCounts
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.model.Project
 import java.io.BufferedInputStream
@@ -24,7 +25,12 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -40,15 +46,16 @@ object AudioMixPipeline {
     private data class NativeInfo(val file: File, val sampleRate: Int, val channels: Int, val totalFrames: Long)
 
     /**
-     * 把工程原声与配乐混成临时 M4A。
+     * 把工程原声（可选配乐）按时间线混成临时 M4A。
+     * 支持片段变速保音高（WSOLA）、转场重叠交叉淡化、原声音量 0–200%、配乐循环与淡入淡出。
      * @param sourceVideo 原视频文件（可能没有音轨）
-     * @param musicFile 工程目录里的配乐文件
+     * @param musicFile 工程目录里的配乐文件；没有配乐时传 null
      */
     fun buildMixedM4a(
         context: Context,
         project: Project,
         sourceVideo: File,
-        musicFile: File,
+        musicFile: File?,
         outM4a: File,
         isCancelled: () -> Boolean,
         onStage: (String) -> Unit = {},
@@ -62,15 +69,21 @@ object AudioMixPipeline {
                 onStage("解码原声")
                 origPcm = decodeToStandardPcm(sourceVideo, workDir, "orig", isCancelled)
             }
-            if (!musicFile.isFile) throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
-            onStage("解码配乐")
-            val musicPcm = decodeToStandardPcm(musicFile, workDir, "music", isCancelled)
-                ?: throw IllegalStateException("配乐文件没有可用的音轨")
-            if (musicPcm.frames <= 0L) throw IllegalStateException("配乐文件时长无效，请换一首音乐")
+            var musicPcm: StandardPcm? = null
+            if (musicFile != null) {
+                if (!musicFile.isFile) throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
+                onStage("解码配乐")
+                musicPcm = decodeToStandardPcm(musicFile, workDir, "music", isCancelled)
+                    ?: throw IllegalStateException("配乐文件没有可用的音轨")
+                if (musicPcm.frames <= 0L) throw IllegalStateException("配乐文件时长无效，请换一首音乐")
+            }
+            if ((origPcm == null || origPcm.frames <= 0L) && musicPcm == null) {
+                throw IllegalStateException("工程没有可用的音轨（原声静音或无音轨，且没有配乐）")
+            }
 
             val mixedPcm = File(workDir, "mixed.pcm")
             onStage("混合音轨")
-            buildMixPcm(project, origPcm, musicPcm, totalFrames, mixedPcm, isCancelled)
+            buildMixPcm(project, origPcm, musicPcm, totalFrames, workDir, mixedPcm, isCancelled)
 
             onStage("编码 AAC 音轨")
             encodePcmToM4a(mixedPcm, totalFrames, outM4a, isCancelled)
@@ -315,22 +328,258 @@ object AudioMixPipeline {
         }
     }
 
+    private data class SpanPcm(
+        val index: Int,
+        val startFrame: Long,
+        val endFrame: Long,
+        val frames: Long,
+        val file: File,
+    )
+
+    private fun segmentEnvelope(
+        frame: Long,
+        outFrames: Long,
+        fadeInFrames: Long,
+        fadeOutFrames: Long,
+        gain: Double,
+    ): Double {
+        var e = gain
+        if (fadeInFrames > 0L && frame < fadeInFrames) e *= frame.toDouble() / fadeInFrames.toDouble()
+        if (fadeOutFrames > 0L && frame >= outFrames - fadeOutFrames) {
+            val remain = (outFrames - 1L - frame).coerceAtLeast(0L)
+            e *= (remain.toDouble() / fadeOutFrames.toDouble()).coerceIn(0.0, 1.0)
+        }
+        return e.coerceAtLeast(0.0)
+    }
+
+    /** 为每个片段生成经过变速（可选 WSOLA）、原声音量与转场淡入淡出的 PCM 片段文件。 */
+    private fun buildOriginalSpans(
+        project: Project,
+        orig: StandardPcm,
+        workDir: File,
+        isCancelled: () -> Boolean,
+    ): List<SpanPcm> {
+        val layout = buildTimelineLayout(project.segments)
+        val gain = (project.originalVolume.coerceIn(0.0, 200.0)) / 100.0
+        val result = ArrayList<SpanPcm>(layout.spans.size)
+        val reader = PcmSequential(orig.file, orig.frames)
+        val pair = ShortArray(2)
+        try {
+            for ((i, sp) in layout.spans.withIndex()) {
+                if (isCancelled()) throw ExportCancelled()
+                val seg = project.segments[sp.index]
+                val outFrames = (sp.duration * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
+                if (outFrames <= 0L) continue
+                val startFrame = (sp.start * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
+                val fadeIn = if (sp.transitionDuration > 1e-6) {
+                    min((sp.transitionDuration * MIX_SAMPLE_RATE).roundToLong(), outFrames / 2L)
+                } else 0L
+                val nextTd = if (i + 1 < project.segments.size) effectiveTransitionDuration(project.segments, i + 1) else 0.0
+                val fadeOut = if (nextTd > 1e-6) {
+                    min((nextTd * MIX_SAMPLE_RATE).roundToLong(), outFrames / 2L)
+                } else 0L
+                val srcStart = (seg.start.coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
+                val srcLen = ((seg.end - seg.start).coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
+                val file = File(workDir, "seg_${sp.index}.pcm")
+                if (abs(sp.speed - 1.0) < 1e-6) {
+                    writeDirectSegment(reader, pair, srcStart, outFrames, file, gain, fadeIn, fadeOut, isCancelled)
+                } else {
+                    val frames = srcLen.coerceAtMost(Int.MAX_VALUE.toLong() / 2L).toInt()
+                    val input = ShortArray(frames * 2)
+                    reader.seek(srcStart)
+                    var loaded = 0
+                    while (loaded < frames && reader.nextFrame(pair)) {
+                        input[loaded * 2] = pair[0]
+                        input[loaded * 2 + 1] = pair[1]
+                        loaded++
+                    }
+                    writeStretchedSegment(input, loaded, outFrames, sp.speed, file, gain, fadeIn, fadeOut, isCancelled)
+                }
+                result.add(SpanPcm(sp.index, startFrame, startFrame + outFrames, outFrames, file))
+            }
+        } finally {
+            reader.close()
+        }
+        return result
+    }
+
+    private fun writeDirectSegment(
+        reader: PcmSequential,
+        pair: ShortArray,
+        srcStartFrame: Long,
+        outFrames: Long,
+        outFile: File,
+        gain: Double,
+        fadeIn: Long,
+        fadeOut: Long,
+        isCancelled: () -> Boolean,
+    ) {
+        reader.seek(srcStartFrame)
+        val out = BufferedOutputStream(FileOutputStream(outFile), 1 shl 16)
+        val bb = ByteBuffer.allocate(1 shl 15).order(ByteOrder.LITTLE_ENDIAN)
+        fun flush() {
+            if (bb.position() > 0) {
+                out.write(bb.array(), 0, bb.position())
+                bb.clear()
+            }
+        }
+        try {
+            for (k in 0L until outFrames) {
+                if ((k and 0x3FFF) == 0L && isCancelled()) throw ExportCancelled()
+                val ok = reader.nextFrame(pair)
+                val env = segmentEnvelope(k, outFrames, fadeIn, fadeOut, gain)
+                val l = if (ok) (pair[0] * env).roundToInt().coerceIn(-32768, 32767) else 0
+                val r = if (ok) (pair[1] * env).roundToInt().coerceIn(-32768, 32767) else 0
+                if (bb.remaining() < 4) flush()
+                bb.putShort(l.toShort())
+                bb.putShort(r.toShort())
+            }
+            flush()
+        } finally {
+            out.close()
+        }
+    }
+
+    /**
+     * 流式 WSOLA 变速：保持音高（不改变频谱），输出帧数约为输入帧数 / speed。
+     * 输入为 44.1kHz 双声道 16-bit 交错 PCM；输出应用原声增益与转场淡入淡出。
+     */
+    private fun writeStretchedSegment(
+        input: ShortArray,
+        srcFrames: Int,
+        outFrames: Long,
+        speed: Double,
+        outFile: File,
+        gain: Double,
+        fadeIn: Long,
+        fadeOut: Long,
+        isCancelled: () -> Boolean,
+    ) {
+        val out = BufferedOutputStream(FileOutputStream(outFile), 1 shl 16)
+        val bb = ByteBuffer.allocate(1 shl 15).order(ByteOrder.LITTLE_ENDIAN)
+        fun flush() {
+            if (bb.position() > 0) {
+                out.write(bb.array(), 0, bb.position())
+                bb.clear()
+            }
+        }
+        if (srcFrames <= 0 || outFrames <= 0L) {
+            // 源片段没有采样：写静音保持时间线长度
+            for (k in 0L until outFrames) {
+                if (bb.remaining() < 4) flush()
+                bb.putShort(0); bb.putShort(0)
+            }
+            flush(); out.close()
+            return
+        }
+        val n = 1024
+        val hs = 512
+        val search = 256
+        val hann = FloatArray(n) { 0.5f * (1f - cos(2.0 * PI * it / n).toFloat()) }
+        val tailL = FloatArray(hs)
+        val tailR = FloatArray(hs)
+        val bufL = FloatArray(n)
+        val bufR = FloatArray(n)
+        val maxStart = max(0, srcFrames - n)
+        val spd = if (speed.isFinite()) speed.coerceIn(0.25, 4.0) else 1.0
+        val hopIn = (hs * spd).roundToInt()
+        var prevCand = 0
+        var written = 0L
+        var block = 0L
+        try {
+            while (written < outFrames) {
+                if ((block and 0xFF) == 0L && isCancelled()) throw ExportCancelled()
+                val ideal = if (block == 0L) 0 else (block * hs * spd).roundToInt()
+                var cand = ideal.coerceIn(0, maxStart)
+                if (block > 0L && srcFrames >= n) {
+                    val naturalStart = prevCand + hopIn
+                    if (naturalStart in 0..maxStart) {
+                        var bestScore = Double.NEGATIVE_INFINITY
+                        var bestCand = cand
+                        val lo = max(0, ideal - search)
+                        val hi = min(maxStart, ideal + search)
+                        var c = lo
+                        while (c <= hi) {
+                            var score = 0.0
+                            var k = 0
+                            while (k < hs) {
+                                val ai = (c + k) * 2
+                                val bi = (naturalStart + k) * 2
+                                score += input[ai].toDouble() * input[bi].toDouble() +
+                                    input[ai + 1].toDouble() * input[bi + 1].toDouble()
+                                k += 2
+                            }
+                            // 轻微偏向理想位置，避免安静段随机跳动
+                            score -= abs(c - ideal) * 0.01
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestCand = c
+                            }
+                            c += 2
+                        }
+                        cand = bestCand
+                    }
+                }
+                prevCand = cand
+                for (k in 0 until hs) {
+                    bufL[k] = tailL[k]
+                    bufR[k] = tailR[k]
+                    bufL[hs + k] = 0f
+                    bufR[hs + k] = 0f
+                }
+                for (k in 0 until n) {
+                    val idx = cand + k
+                    if (idx in 0 until srcFrames) {
+                        val w = hann[k]
+                        bufL[k] += input[idx * 2] * w
+                        bufR[k] += input[idx * 2 + 1] * w
+                    }
+                }
+                val count = min(hs.toLong(), outFrames - written).toInt()
+                for (k in 0 until count) {
+                    val frame = written + k
+                    val env = segmentEnvelope(frame, outFrames, fadeIn, fadeOut, gain)
+                    val l = (bufL[k] * env).roundToInt().coerceIn(-32768, 32767)
+                    val r = (bufR[k] * env).roundToInt().coerceIn(-32768, 32767)
+                    if (bb.remaining() < 4) flush()
+                    bb.putShort(l.toShort())
+                    bb.putShort(r.toShort())
+                }
+                for (k in 0 until hs) {
+                    tailL[k] = bufL[hs + k]
+                    tailR[k] = bufR[hs + k]
+                }
+                written += count
+                block++
+            }
+            flush()
+        } finally {
+            out.close()
+        }
+    }
+
     private fun buildMixPcm(
         project: Project,
         orig: StandardPcm?,
         music: StandardPcm?,
         totalFrames: Long,
+        workDir: File,
         outFile: File,
         isCancelled: () -> Boolean,
     ) {
         val useOrig = !project.audioMute && orig != null && orig.frames > 0L
         val useMusic = music != null && music.frames > 0L
         val musicVol = project.music?.volume ?: 80.0
-        val origSrc = if (useOrig) PcmSequential(orig!!.file, orig.frames) else null
+        val musicFadeIn = ((project.music?.fadeIn ?: 0.0).coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
+        val musicFadeOut = ((project.music?.fadeOut ?: 0.0).coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
+        val spans = if (useOrig) buildOriginalSpans(project, orig!!, workDir, isCancelled) else emptyList()
         val musicSrc = if (useMusic) PcmSequential(music!!.file, music.frames) else null
+        val active = ArrayList<Pair<SpanPcm, PcmSequential>>()
+        var nextSpan = 0
         val out = BufferedOutputStream(FileOutputStream(outFile), 1 shl 16)
         val ob = ByteBuffer.allocate(1 shl 15).order(ByteOrder.LITTLE_ENDIAN)
         val o = ShortArray(2)
+        val o2 = ShortArray(2)
         val m = ShortArray(2)
         fun flushOut() {
             if (ob.position() > 0) {
@@ -338,51 +587,66 @@ object AudioMixPipeline {
                 ob.clear()
             }
         }
-        fun putFrame(ol: Int, or_: Int, ml: Int, mr: Int) {
-            if (ob.remaining() < 4) flushOut()
-            ob.putShort(mixSample(ol, ml, musicVol))
-            ob.putShort(mixSample(or_, mr, musicVol))
-        }
         try {
-            val counts = segmentMixFrameCounts(project.segments)
-            var written = 0L
-            for ((i, seg) in project.segments.withIndex()) {
-                val frames = counts.getOrElse(i) { 0L }
-                if (frames <= 0L) continue
-                origSrc?.seek((seg.start * MIX_SAMPLE_RATE).roundToLong())
-                var k = 0L
-                while (k < frames && written < totalFrames) {
-                    if ((written and 0x3FFF) == 0L && isCancelled()) throw ExportCancelled()
-                    val hasO = origSrc?.nextFrame(o) ?: false
-                    val hasM: Boolean
-                    if (musicSrc != null) {
-                        if (musicSrc.pos >= musicSrc.totalFrames) musicSrc.rewind()
-                        var ok = musicSrc.nextFrame(m)
-                        if (!ok) {
-                            musicSrc.rewind()
-                            ok = musicSrc.nextFrame(m)
-                        }
-                        hasM = ok
-                    } else {
-                        hasM = false
-                    }
-                    val ol = if (useOrig && hasO) o[0].toInt() else 0
-                    val or_ = if (useOrig && hasO) o[1].toInt() else 0
-                    val ml = if (useMusic && hasM) m[0].toInt() else 0
-                    val mr = if (useMusic && hasM) m[1].toInt() else 0
-                    putFrame(ol, or_, ml, mr)
-                    k++
-                    written++
+            for (frame in 0L until totalFrames) {
+                if ((frame and 0x3FFF) == 0L && isCancelled()) throw ExportCancelled()
+                while (nextSpan < spans.size && spans[nextSpan].startFrame <= frame) {
+                    val sp = spans[nextSpan]
+                    active.add(sp to PcmSequential(sp.file, sp.frames))
+                    nextSpan++
                 }
-            }
-            while (written < totalFrames) {
-                putFrame(0, 0, 0, 0)
-                written++
+                // 结束已经读完的片段
+                val it = active.iterator()
+                while (it.hasNext()) {
+                    val (sp, seq) = it.next()
+                    if (frame >= sp.endFrame) {
+                        seq.close()
+                        it.remove()
+                    }
+                }
+                var ol = 0
+                var or_ = 0
+                for ((i, pair) in active.withIndex()) {
+                    val seq = pair.second
+                    val ok = seq.nextFrame(if (i == 0) o else o2)
+                    if (ok) {
+                        val frameData = if (i == 0) o else o2
+                        ol += frameData[0].toInt()
+                        or_ += frameData[1].toInt()
+                    }
+                }
+                var ml = 0
+                var mr = 0
+                if (musicSrc != null) {
+                    if (musicSrc.pos >= musicSrc.totalFrames) musicSrc.rewind()
+                    var ok = musicSrc.nextFrame(m)
+                    if (!ok) {
+                        musicSrc.rewind()
+                        ok = musicSrc.nextFrame(m)
+                    }
+                    if (ok) {
+                        var env = 1.0
+                        if (musicFadeIn > 0L && frame < musicFadeIn) env *= frame.toDouble() / musicFadeIn.toDouble()
+                        if (musicFadeOut > 0L && frame >= totalFrames - musicFadeOut) {
+                            val remain = (totalFrames - 1L - frame).coerceAtLeast(0L)
+                            env *= (remain.toDouble() / musicFadeOut.toDouble()).coerceIn(0.0, 1.0)
+                        }
+                        ml = m[0].toInt()
+                        mr = m[1].toInt()
+                        if (env > 0.0 && env < 1.0) {
+                            ml = (ml * env).roundToInt()
+                            mr = (mr * env).roundToInt()
+                        }
+                    }
+                }
+                if (ob.remaining() < 4) flushOut()
+                ob.putShort(mixSample(ol, ml, musicVol))
+                ob.putShort(mixSample(or_, mr, musicVol))
             }
             flushOut()
         } finally {
             out.close()
-            origSrc?.close()
+            for ((_, seq) in active) seq.close()
             musicSrc?.close()
         }
     }

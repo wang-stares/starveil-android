@@ -39,11 +39,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.wangstares.starveil.core.CROP_PRESETS
+import cn.wangstares.starveil.core.ENTER_ANIMATIONS
+import cn.wangstares.starveil.core.EXIT_ANIMATIONS
+import cn.wangstares.starveil.core.FULL_CROP
 import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.TRANSITIONS
 import cn.wangstares.starveil.core.UserPresets
 import cn.wangstares.starveil.core.buildZoomSessions
+import cn.wangstares.starveil.core.clipSpeed
+import cn.wangstares.starveil.core.cropForAspect
+import cn.wangstares.starveil.core.defaultAnimation
+import cn.wangstares.starveil.core.defaultSegment
+import cn.wangstares.starveil.core.defaultTransition
+import cn.wangstares.starveil.core.effectiveTransitionDuration
 import cn.wangstares.starveil.editor.EditorState
 import cn.wangstares.starveil.editor.sourceToTimeline
+import cn.wangstares.starveil.model.CropRect
 import cn.wangstares.starveil.model.ScenePreset
 import cn.wangstares.starveil.model.ScenePresets
 import cn.wangstares.starveil.ui.components.GhostButton
@@ -99,6 +111,35 @@ fun SmallChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) 
 private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 private fun fmt2(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
 
+/** 三列一组的多选按钮，用于转场 / 动画 / 裁剪比例等片段级开关。 */
+@Composable
+private fun PickRows(options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
+    options.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            row.forEach { (id, label) ->
+                val active = id == selected
+                Box(
+                    Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                        .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(10.dp))
+                        .clickable { onPick(id) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (active) StarColors.AccentText else StarColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+        Spacer(Modifier.height(5.dp))
+    }
+}
+
 /* ============================== 剪辑面板 ============================== */
 
 @Composable
@@ -146,6 +187,181 @@ fun EditSheetContent(state: EditorState, toast: (String) -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text("在时间线上直接拖动片段两端的白色手柄也能修剪，松手才记一步撤销。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+
+        // ---------------- 片段变换（变速 / 裁剪 / 旋转 / 动画 / 转场） ----------------
+        if (seg != null) {
+            val speed = clipSpeed(seg)
+            val asset = p.asset
+            val sourceAspect = if (asset.height > 0) asset.width.toDouble() / asset.height.toDouble() else 16.0 / 9.0
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("片段变换", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    SmallChip("重置") {
+                        val id = seg.id
+                        state.mutate { proj ->
+                            proj.copy(segments = proj.segments.map { s ->
+                                if (s.id == id) defaultSegment(s.id, s.start, s.end) else s
+                            })
+                        }
+                        toast("已重置选中片段的变速、裁剪、旋转、动画与转场")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LabeledSlider(
+                    "变速（保音高）",
+                    if (abs(speed - 1.0) < 0.01) "1.00×" else String.format(Locale.US, "%.2f×", speed),
+                    speed.toFloat().coerceIn(0.25f, 4f), 0.25f..4f,
+                    { v -> state.updateSelectedSegment { it.copy(speed = v.toDouble().coerceIn(0.25, 4.0)) } },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.5, 1.0, 1.5, 2.0, 3.0, 4.0).forEach { sp ->
+                        val active = abs(speed - sp) < 0.01
+                        Box(
+                            Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp))
+                                .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                                .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(9.dp))
+                                .clickable { state.updateSelectedSegment { it.copy(speed = sp) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (sp == sp.toInt().toDouble()) "${sp.toInt()}×" else "${sp}×",
+                                color = if (active) StarColors.AccentText else StarColors.TextSecondary,
+                                fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("裁剪比例", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                val crop = seg.crop
+                // 判断当前裁剪是否接近某个比例预设，用于高亮
+                val activePreset = CROP_PRESETS.firstOrNull { preset ->
+                    val target = if (preset.id == "original") FULL_CROP else cropForAspect(preset.id, sourceAspect)
+                    abs(target.w - crop.w) < 0.015 && abs(target.h - crop.h) < 0.015
+                }?.id ?: ""
+                PickRows(CROP_PRESETS.map { it.id to it.label }, activePreset) { id ->
+                    state.updateSelectedCrop { cropForAspect(id, sourceAspect) }
+                }
+                if (crop.w < 0.995) {
+                    LabeledSlider(
+                        "水平取景",
+                        "${(crop.x.coerceIn(0.0, 1.0 - crop.w) / (1.0 - crop.w) * 100).roundToInt()}%",
+                        (crop.x.coerceIn(0.0, 1.0 - crop.w) / (1.0 - crop.w)).toFloat(), 0f..1f,
+                        { v -> state.updateSelectedCrop { it.copy(x = v.toDouble() * (1.0 - it.w)) } },
+                    )
+                }
+                if (crop.h < 0.995) {
+                    LabeledSlider(
+                        "垂直取景",
+                        "${(crop.y.coerceIn(0.0, 1.0 - crop.h) / (1.0 - crop.h) * 100).roundToInt()}%",
+                        (crop.y.coerceIn(0.0, 1.0 - crop.h) / (1.0 - crop.h)).toFloat(), 0f..1f,
+                        { v -> state.updateSelectedCrop { it.copy(y = v.toDouble() * (1.0 - it.h)) } },
+                    )
+                }
+                if (crop.w < 0.995 || crop.h < 0.995 || abs(crop.x) > 1e-4 || abs(crop.y) > 1e-4) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("裁剪框 ${(crop.w * 100).roundToInt()}% × ${(crop.h * 100).roundToInt()}%", color = StarColors.TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        SmallChip("还原裁剪") { state.updateSelectedCrop { FULL_CROP } }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LabeledSlider(
+                    "旋转",
+                    "${seg.rotation.roundToInt()}°",
+                    seg.rotation.toFloat().coerceIn(-45f, 45f), -45f..45f,
+                    { v -> state.updateSelectedSegment { it.copy(rotation = v.toDouble().coerceIn(-45.0, 45.0)) } },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("快捷角度", color = StarColors.TextMuted, fontSize = 11.sp)
+                    listOf(-30.0, -15.0, 0.0, 15.0, 30.0).forEach { deg ->
+                        val active = abs(seg.rotation - deg) < 0.5
+                        Box(
+                            Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(9.dp))
+                                .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                                .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(9.dp))
+                                .clickable { state.updateSelectedSegment { it.copy(rotation = deg) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("${deg.roundToInt()}°", color = if (active) StarColors.AccentText else StarColors.TextSecondary, fontSize = 10.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("入场动画", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                PickRows(ENTER_ANIMATIONS.map { it.id to it.label }, seg.enter.type) { id ->
+                    state.updateSelectedSegment { it.copy(enter = defaultAnimation(id)) }
+                }
+                if (seg.enter.type != "none") {
+                    LabeledSlider(
+                        "入场时长", String.format(Locale.US, "%.2fs", seg.enter.duration),
+                        seg.enter.duration.toFloat().coerceIn(0.2f, 2f), 0.2f..2f,
+                        { v -> state.updateSelectedSegment { it.copy(enter = it.enter.copy(duration = v.toDouble().coerceIn(0.2, 2.0))) } },
+                    )
+                }
+                Text("出场动画", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                PickRows(EXIT_ANIMATIONS.map { it.id to it.label }, seg.exit.type) { id ->
+                    state.updateSelectedSegment { it.copy(exit = defaultAnimation(id)) }
+                }
+                if (seg.exit.type != "none") {
+                    LabeledSlider(
+                        "出场时长", String.format(Locale.US, "%.2fs", seg.exit.duration),
+                        seg.exit.duration.toFloat().coerceIn(0.2f, 2f), 0.2f..2f,
+                        { v -> state.updateSelectedSegment { it.copy(exit = it.exit.copy(duration = v.toDouble().coerceIn(0.2, 2.0))) } },
+                    )
+                }
+            }
+
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("片头转场", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (segIdx == 0) {
+                        Pill("首段无转场", color = StarColors.TextMuted, background = StarColors.Panel)
+                    } else {
+                        val eff = effectiveTransitionDuration(p.segments, segIdx)
+                        Pill(
+                            if (eff > 0.0) "实际 ${String.format(Locale.US, "%.2fs", eff)}" else "未启用",
+                            color = if (eff > 0.0) StarColors.AccentText else StarColors.TextMuted,
+                            background = if (eff > 0.0) StarColors.AccentSoft else StarColors.Panel,
+                        )
+                    }
+                }
+                if (segIdx == 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("转场属于后一段的片头：请选中第二段及之后的片段来设置切入转场（与上一段重叠播放）。", color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    PickRows(TRANSITIONS.map { it.id to it.label }, if (seg.transition.type == "none") "none" else seg.transition.type) { id ->
+                        state.setSelectedTransition(id)
+                    }
+                    if (seg.transition.type != "none") {
+                        LabeledSlider(
+                            "转场时长", String.format(Locale.US, "%.2fs", seg.transition.duration),
+                            seg.transition.duration.toFloat().coerceIn(0.2f, 1.5f), 0.2f..1.5f,
+                            { v -> state.updateSelectedSegment { it.copy(transition = it.transition.copy(duration = v.toDouble().coerceIn(0.2, 1.5))) } },
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.3, 0.5, 0.8, 1.0).forEach { d ->
+                                val active = abs(seg.transition.duration - d) < 0.01
+                                Box(
+                                    Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(9.dp))
+                                        .background(if (active) StarColors.AccentSoft else StarColors.Panel)
+                                        .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(9.dp))
+                                        .clickable { state.updateSelectedSegment { it.copy(transition = it.transition.copy(duration = d)) } },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("${d}s", color = if (active) StarColors.AccentText else StarColors.TextSecondary, fontSize = 10.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("时长会按相邻两段时长的一半自动限幅；时间线上两段之间会出现转场标记。", color = StarColors.TextMuted, fontSize = 10.5.sp, lineHeight = 15.sp)
+                    }
+                }
             }
         }
 
@@ -846,6 +1062,18 @@ fun SceneSheetContent(state: EditorState, toast: (String) -> Unit = {}) {
                 "预览与导出都不使用原视频音轨",
                 state.project.audioMute,
                 { v -> state.mutate { p -> p.copy(audioMute = v) } },
+            )
+            LabeledSlider(
+                "原声音量",
+                "${state.project.originalVolume.roundToInt()}%",
+                state.project.originalVolume.toFloat().coerceIn(0f, 200f),
+                0f..200f,
+                { v -> state.mutate { p -> p.copy(originalVolume = v.toDouble().coerceIn(0.0, 200.0)) } },
+            )
+            Text(
+                if (state.project.audioMute) "原声已静音；关闭静音后此音量生效。"
+                else "0–200% 调节原视频音量；变速时自动保持音高（WSOLA），转场处自动交叉淡化。",
+                color = StarColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
             )
         }
         Spacer(Modifier.height(4.dp))

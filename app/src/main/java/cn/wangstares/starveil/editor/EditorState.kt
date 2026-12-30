@@ -5,10 +5,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.core.ZoomSession
+import cn.wangstares.starveil.core.buildTimelineLayout
 import cn.wangstares.starveil.core.clamp
+import cn.wangstares.starveil.core.clipSpeed
+import cn.wangstares.starveil.core.defaultAnimation
+import cn.wangstares.starveil.core.defaultTransition
 import cn.wangstares.starveil.core.timelineDuration
+import cn.wangstares.starveil.core.timelineHits
 import cn.wangstares.starveil.core.timelineStarts
 import cn.wangstares.starveil.core.timelineToSource
+import cn.wangstares.starveil.model.CropRect
 import cn.wangstares.starveil.model.Caption
 import cn.wangstares.starveil.model.ClickEvent
 import cn.wangstares.starveil.model.Ids
@@ -21,14 +27,12 @@ import cn.wangstares.starveil.model.ZoomStyle
 import kotlin.math.max
 import kotlin.math.min
 
-/** 源时间 → 成片时间（取第一个包含该源时间的片段）。 */
+/** 源时间 → 成片时间（取第一个包含该源时间的片段，考虑变速与转场重叠）。 */
 fun sourceToTimeline(segments: List<Segment>, srcT: Double): Double? {
-    var acc = 0.0
-    for (s in segments) {
-        val len = max(0.0, s.end - s.start)
-        if (len <= 0.0) continue
-        if (srcT in s.start..s.end) return acc + (srcT - s.start)
-        acc += len
+    val layout = buildTimelineLayout(segments)
+    for (sp in layout.spans) {
+        val s = segments.getOrNull(sp.index) ?: continue
+        if (srcT >= s.start && srcT <= s.end) return sp.start + (srcT - s.start) / sp.speed
     }
     return null
 }
@@ -123,18 +127,27 @@ class EditorState(val store: ProjectStore, initial: Project) {
     /* ------------------------------ 片段 ------------------------------ */
 
     fun splitAtPlayhead() {
-        val hit = timelineToSource(project.segments, t) ?: return
+        val th = timelineHits(project.segments, t)
+        if (th.transition != null) return
+        val hit = th.hits.lastOrNull() ?: return
         val idx = hit.index
         val seg = project.segments[idx]
-        if (hit.sourceT - seg.start < 0.12 || seg.end - hit.sourceT < 0.12) return
+        val margin = 0.12
+        if (hit.sourceT - seg.start < margin || seg.end - hit.sourceT < margin) return
+        val newId = Ids.new("seg")
         mutate { p ->
             val segs = p.segments.toMutableList()
-            segs[idx] = seg.copy(end = hit.sourceT)
-            val second = Segment(Ids.new("seg"), hit.sourceT, seg.end)
+            segs[idx] = seg.copy(end = hit.sourceT, exit = defaultAnimation("none"))
+            val second = seg.copy(
+                id = newId,
+                start = hit.sourceT,
+                enter = defaultAnimation("none"),
+                transition = defaultTransition("none"),
+            )
             segs.add(idx + 1, second)
             p.copy(segments = segs)
         }
-        selectedSegmentId = project.segments.getOrNull(idx + 1)?.id
+        selectedSegmentId = newId
     }
 
     fun deleteSelectedSegment() {
@@ -149,20 +162,67 @@ class EditorState(val store: ProjectStore, initial: Project) {
         val id = selectedSegmentId ?: return
         val idx = project.segments.indexOfFirst { it.id == id }
         if (idx < 0) return
-        val starts = timelineStarts(project.segments)
+        val spans = buildTimelineLayout(project.segments).spans
+        val span = spans.getOrNull(idx) ?: return
         val seg = project.segments[idx]
-        val local = clamp(t - starts[idx], 0.0, seg.end - seg.start)
+        val speed = clipSpeed(seg)
+        // 允许把边缘修剪到播放头当前所在的成片位置；超出片段自身时长时向源素材延伸
+        val sourceDelta = (t - span.start) * speed
         mutate { p ->
             val segs = p.segments.toMutableList()
             if (edge == "left") {
-                val nu = seg.start + local
-                if (seg.end - nu >= 0.2 && local >= 0.05) segs[idx] = seg.copy(start = nu)
+                val nu = (seg.start + sourceDelta).coerceIn(0.0, seg.end - 0.2)
+                if (kotlin.math.abs(nu - seg.start) > 0.02) segs[idx] = seg.copy(start = nu)
             } else {
-                val nu = seg.start + local
-                if (nu - seg.start >= 0.2) segs[idx] = seg.copy(end = nu)
+                val maxEnd = max(seg.start + 0.2, p.asset.duration)
+                val nu = (seg.start + sourceDelta).coerceIn(seg.start + 0.2, maxEnd)
+                if (kotlin.math.abs(nu - seg.end) > 0.02) segs[idx] = seg.copy(end = nu)
             }
             p.copy(segments = segs)
         }
+    }
+
+    /* ------------------------------ 片段变换与转场 ------------------------------ */
+
+    fun selectSegment(id: String) {
+        if (project.segments.none { it.id == id }) return
+        selectedSegmentId = id
+        selectedCaptionId = null
+    }
+
+    /** 更新选中片段（变速 / 裁剪 / 旋转 / 动画 / 转场），自动做参数限幅。 */
+    fun updateSelectedSegment(block: (Segment) -> Segment) {
+        val id = selectedSegmentId ?: return
+        mutate { p ->
+            p.copy(segments = p.segments.map { if (it.id == id) block(it) else it })
+        }
+    }
+
+    fun updateSelectedCrop(block: (CropRect) -> CropRect) {
+        updateSelectedSegment { seg -> seg.copy(crop = block(seg.crop)) }
+    }
+
+    /** 更新选中片段的转场类型；选「无」时清空时长。 */
+    fun setSelectedTransition(type: String) {
+        updateSelectedSegment { seg ->
+            if (type == "none") seg.copy(transition = defaultTransition("none"))
+            else seg.copy(transition = seg.transition.copy(type = type))
+        }
+    }
+
+    /** 在指定位置后（下一段片头）设置或取消转场。 */
+    fun setTransition(index: Int, type: String) {
+        if (index <= 0 || index >= project.segments.size) return
+        val id = project.segments[index].id
+        mutate { p ->
+            p.copy(segments = p.segments.mapIndexed { i, s ->
+                if (i == index) {
+                    if (type == "none") s.copy(transition = defaultTransition("none"))
+                    else s.copy(transition = s.transition.copy(type = type))
+                } else s
+            })
+        }
+        selectedSegmentId = id
     }
 
     /* ------------------------------ 字幕 ------------------------------ */

@@ -133,6 +133,36 @@ fun MusicSheetContent(state: EditorState, toast: (String) -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("${music.volume.roundToInt()}%", color = StarColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(38.dp))
                 }
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("淡入时长", color = StarColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.width(56.dp))
+                    Box(Modifier.weight(1f)) {
+                        StarSlider(
+                            value = music.fadeIn.toFloat().coerceIn(0f, 5f),
+                            onValueChange = { v ->
+                                state.mutate { p -> p.copy(music = p.music?.copy(fadeIn = v.toDouble().coerceIn(0.0, 5.0))) }
+                            },
+                            range = 0f..5f,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(String.format(Locale.US, "%.1fs", music.fadeIn), color = StarColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(38.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("淡出时长", color = StarColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.width(56.dp))
+                    Box(Modifier.weight(1f)) {
+                        StarSlider(
+                            value = music.fadeOut.toFloat().coerceIn(0f, 5f),
+                            onValueChange = { v ->
+                                state.mutate { p -> p.copy(music = p.music?.copy(fadeOut = v.toDouble().coerceIn(0.0, 5.0))) }
+                            },
+                            range = 0f..5f,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(String.format(Locale.US, "%.1fs", music.fadeOut), color = StarColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(38.dp))
+                }
+                Text("淡入从片头开始，淡出在成片结尾结束；导出时生效。", color = StarColors.TextMuted, fontSize = 10.5.sp, lineHeight = 15.sp)
             }
         }
 

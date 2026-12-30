@@ -16,10 +16,16 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import cn.wangstares.starveil.core.ColorGrade
 import cn.wangstares.starveil.core.StageLayout
+import cn.wangstares.starveil.core.TimelineHit
+import cn.wangstares.starveil.core.TransitionState
 import cn.wangstares.starveil.core.VisibleRect
+import cn.wangstares.starveil.core.animationAt
 import cn.wangstares.starveil.core.clamp
 import cn.wangstares.starveil.core.computeLayout
+import cn.wangstares.starveil.core.effectiveSourceRect
 import cn.wangstares.starveil.core.hexRgb
+import cn.wangstares.starveil.core.rotationCoverScale
+import cn.wangstares.starveil.core.sanitizeCrop
 import cn.wangstares.starveil.core.smoothstep
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.core.visibleRect
@@ -36,9 +42,13 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** 单个活动片段的位图帧。 */
+data class ClipInput(val hit: TimelineHit, val source: Bitmap?)
+
 /**
  * 离线导出用的逐帧合成器（Android Canvas 软件渲染）。
  * 背景、阴影、圆角裁剪、玻璃描边、点击涟漪、双语字幕的几何与 Windows 端 exporter.rs 对齐。
+ * 支持片段裁剪 / 旋转 / 入出场动画与双片段转场。
  */
 class FrameRenderer(
     private val project: Project,
@@ -113,55 +123,176 @@ class FrameRenderer(
         img.recycle()
     }
 
+    /** 兼容旧调用：单片段渲染（无转场、无动画）。 */
     fun render(canvas: Canvas, srcT: Double, timelineT: Double, source: Bitmap?) {
+        val idx = project.segments.indexOfFirst { srcT >= it.start && srcT <= it.end }.let { if (it < 0) 0 else it }
+        val seg = project.segments.getOrNull(idx)
+        if (seg == null) {
+            render(canvas, timelineT, emptyList(), null)
+            return
+        }
+        val hit = TimelineHit(idx, srcT, srcT - seg.start, seg.id, srcT - seg.start, null)
+        render(canvas, timelineT, listOf(ClipInput(hit, source)), null)
+    }
+
+    /**
+     * 合成一帧：背景 + 片段图层（转场中叠加 prev/next）+ 字幕。
+     */
+    fun render(canvas: Canvas, timelineT: Double, clips: List<ClipInput>, transition: TransitionState?) {
+        canvas.drawBitmap(bg, 0f, 0f, null)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (transition != null && clips.size >= 2) {
+            val prev = clips[0]
+            val next = clips[clips.size - 1]
+            val p = clamp(transition.progress, 0.0, 1.0)
+            when (transition.type) {
+                "dissolve" -> {
+                    renderClipLayer(canvas, prev, timelineT)
+                    canvas.saveLayerAlpha(0f, 0f, w, h, (p * 255.0).roundToInt().coerceIn(0, 255))
+                    renderClipLayer(canvas, next, timelineT)
+                    canvas.restore()
+                }
+                "black", "white" -> {
+                    if (p < 0.5) {
+                        renderClipLayer(canvas, prev, timelineT)
+                        val a = (p * 2.0 * 255.0).roundToInt().coerceIn(0, 255)
+                        if (a > 0) {
+                            shapePaint.shader = null
+                            shapePaint.style = Paint.Style.FILL
+                            shapePaint.alpha = 255
+                            shapePaint.color = if (transition.type == "black") Color.argb(a, 0, 0, 0) else Color.argb(a, 255, 255, 255)
+                            canvas.drawRect(0f, 0f, w, h, shapePaint)
+                        }
+                    } else {
+                        renderClipLayer(canvas, next, timelineT)
+                        val a = ((1.0 - p) * 2.0 * 255.0).roundToInt().coerceIn(0, 255)
+                        if (a > 0) {
+                            shapePaint.shader = null
+                            shapePaint.style = Paint.Style.FILL
+                            shapePaint.alpha = 255
+                            shapePaint.color = if (transition.type == "black") Color.argb(a, 0, 0, 0) else Color.argb(a, 255, 255, 255)
+                            canvas.drawRect(0f, 0f, w, h, shapePaint)
+                        }
+                    }
+                }
+                "push-left", "push-right" -> {
+                    val dir = if (transition.type == "push-left") 1.0 else -1.0
+                    canvas.save()
+                    canvas.translate((-dir * p * w).toFloat(), 0f)
+                    renderClipLayer(canvas, prev, timelineT)
+                    canvas.restore()
+                    canvas.save()
+                    canvas.translate((dir * (1.0 - p) * w).toFloat(), 0f)
+                    renderClipLayer(canvas, next, timelineT)
+                    canvas.restore()
+                }
+                else -> renderClipLayer(canvas, next, timelineT)
+            }
+        } else {
+            val hit = clips.lastOrNull()
+            if (hit != null) renderClipLayer(canvas, hit, timelineT)
+        }
+        // 字幕在转场之外只画一次，避免重影
+        drawCaptions(canvas, timelineT)
+    }
+
+    /** 渲染单个片段图层：底图（背景+阴影+背框）+ 裁剪/旋转/动画后的画面 + 质感 + 涟漪 + 描边 + 前框。 */
+    private fun renderClipLayer(canvas: Canvas, clip: ClipInput, timelineT: Double) {
         canvas.drawBitmap(bg, 0f, 0f, null)
         val l = layout
-
-        val sample = zoomAt(srcT, project.clicks, project.zoom, timelineT, timelineDuration(project))
+        val seg = project.segments.getOrNull(clip.hit.index) ?: return
+        val hit = clip.hit
+        val source = clip.source
+        val anim = animationAt(seg, hit.localOut, width.toDouble(), height.toDouble())
+        val alphaAnim = clamp(anim.alpha, 0.0, 1.0)
+        val sample = zoomAt(hit.sourceT, project.clicks, project.zoom, timelineT, timelineDuration(project))
         val vis = visibleRect(sample)
+        val crop = sanitizeCrop(seg.crop)
+        val eff = effectiveSourceRect(crop, vis)
 
-        // 画面内容：从源帧按 visibleRect 裁剪并缩放到内容框
+        val x = l.x
+        val y = l.y
+        val cw = l.w
+        val ch = l.h
+        val sw = project.asset.width.coerceAtLeast(16).toDouble()
+        val sh = project.asset.height.coerceAtLeast(16).toDouble()
+        val cropAspect = maxOf(1.0, eff.w * sw) / maxOf(1.0, eff.h * sh)
+        var vw = cw
+        var vh = cw / cropAspect
+        if (vh > ch) {
+            vh = ch
+            vw = ch * cropAspect
+        }
+        val vx = x + (cw - vw) / 2.0
+        val vy = y + (ch - vh) / 2.0
+        val cx = x + cw / 2.0
+        val cy = y + ch / 2.0
+        val rotScale = if (kotlin.math.abs(seg.rotation) > 1e-6) rotationCoverScale(seg.rotation, cropAspect) else 1.0
+
+        // 内容层（可能带淡入/淡出透明度）
+        val useLayerAlpha = alphaAnim < 0.999
+        if (useLayerAlpha) {
+            canvas.saveLayerAlpha(
+                (x - 2).toFloat(), (y - 2).toFloat(), (x + cw + 2).toFloat(), (y + ch + 2).toFloat(),
+                (alphaAnim * 255.0).roundToInt().coerceIn(0, 255)
+            )
+        }
+        canvas.save()
+        canvas.clipPath(clipPath)
+        // 深色底衬（裁剪比例与画布不一致时露出的部分）
+        shapePaint.shader = null
+        shapePaint.style = Paint.Style.FILL
+        shapePaint.alpha = 255
+        shapePaint.color = parseColor("#0B0913")
+        canvas.drawRect(x.toFloat(), y.toFloat(), (x + cw).toFloat(), (y + ch).toFloat(), shapePaint)
+
+        // 入场 / 出场动画：内容框内缩放与位移
+        canvas.save()
+        canvas.translate((cx + anim.dx).toFloat(), (cy + anim.dy).toFloat())
+        canvas.scale(anim.scale.coerceAtLeast(1e-4).toFloat(), anim.scale.coerceAtLeast(1e-4).toFloat())
+        canvas.translate((-cx).toFloat(), (-cy).toFloat())
+
         if (source != null && source.width > 0 && source.height > 0) {
             canvas.save()
-            canvas.clipPath(clipPath)
-            srcRect.set(
-                (vis.x * source.width).toFloat(),
-                (vis.y * source.height).toFloat(),
-                ((vis.x + vis.w) * source.width).toFloat(),
-                ((vis.y + vis.h) * source.height).toFloat(),
-            )
-            dstRect.set(l.x.toFloat(), l.y.toFloat(), (l.x + l.w).toFloat(), (l.y + l.h).toFloat())
-            matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
-            if (scene.flipH || scene.flipV) {
-                matrix.postScale(
-                    if (scene.flipH) -1f else 1f,
-                    if (scene.flipV) -1f else 1f,
-                    dstRect.centerX(),
-                    dstRect.centerY(),
-                )
+            canvas.translate(cx.toFloat(), cy.toFloat())
+            canvas.scale(if (scene.flipH) -1f else 1f, if (scene.flipV) -1f else 1f)
+            if (kotlin.math.abs(seg.rotation) > 1e-6) {
+                canvas.rotate(seg.rotation.toFloat())
+                canvas.scale(rotScale.toFloat(), rotScale.toFloat())
             }
+            canvas.translate((-cx).toFloat(), (-cy).toFloat())
+            srcRect.set(
+                (eff.x * source.width).toFloat(),
+                (eff.y * source.height).toFloat(),
+                ((eff.x + eff.w) * source.width).toFloat(),
+                ((eff.y + eff.h) * source.height).toFloat(),
+            )
+            dstRect.set(vx.toFloat(), vy.toFloat(), (vx + vw).toFloat(), (vy + vh).toFloat())
+            matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
             canvas.drawBitmap(source, matrix, gradePaint)
-            drawContentEffects(canvas, srcT, vis, l)
             canvas.restore()
         }
+
+        // 画面质感与点击涟漪跟随动画 / 裁剪 / 旋转
+        drawContentEffects(canvas, hit.sourceT, eff, l)
+        if (scene.showClicks && source != null) {
+            drawRipples(canvas, hit.sourceT, eff, l, vx, vy, vw, vh, cx, cy, seg.rotation, rotScale)
+        }
+        canvas.restore()
+        canvas.restore()
+
+        if (useLayerAlpha) canvas.restore()
 
         // 玻璃描边
+        shapePaint.shader = null
         shapePaint.style = Paint.Style.STROKE
         shapePaint.strokeWidth = max(1f, width * 0.0012f)
-        shapePaint.color = Color.argb(0x1A, 255, 255, 255)
+        shapePaint.color = Color.argb((0x1A * alphaAnim).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        shapePaint.alpha = 255
         canvas.drawPath(clipPath, shapePaint)
 
-        // 点击涟漪（裁剪在内容圆角内）
-        if (scene.showClicks) {
-            canvas.save()
-            canvas.clipPath(clipPath)
-            drawRipples(canvas, srcT, vis, l)
-            canvas.restore()
-        }
-
-        // 字幕
-        drawCaptions(canvas, timelineT)
-        // 手机灵动岛与 Home 指示条画在最上层
+        // 手机灵动岛与 Home 指示条
         drawFrameFront(canvas, l)
     }
 
@@ -431,36 +562,56 @@ class FrameRenderer(
 
     /* ------------------------------ 涟漪 ------------------------------ */
 
-    private fun drawRipples(canvas: Canvas, srcT: Double, vis: VisibleRect, l: StageLayout) {
-        val unit = if (l.w / srcAspect > l.h) l.h else l.w / srcAspect
+    private fun drawRipples(
+        canvas: Canvas,
+        srcT: Double,
+        eff: VisibleRect,
+        l: StageLayout,
+        vx: Double,
+        vy: Double,
+        vw: Double,
+        vh: Double,
+        cx: Double,
+        cy: Double,
+        rotationDeg: Double,
+        rotScale: Double,
+    ) {
+        val unit = min(vw, vh)
+        val rad = rotationDeg * Math.PI / 180.0
+        val cosR = kotlin.math.cos(rad)
+        val sinR = kotlin.math.sin(rad)
         for (c in project.clicks) {
             if (!c.enabled) continue
             val dt = srcT - c.t
             if (dt < 0.0 || dt > 0.72) continue
-            if (c.x < vis.x || c.x > vis.x + vis.w || c.y < vis.y || c.y > vis.y + vis.h) continue
-            val nx = (c.x - vis.x) / vis.w
-            val ny = (c.y - vis.y) / vis.h
+            val nx = (c.x - eff.x) / max(1e-4, eff.w)
+            val ny = (c.y - eff.y) / max(1e-4, eff.h)
             if (nx < -0.08 || nx > 1.08 || ny < -0.08 || ny > 1.08) continue
             val p = clamp(dt / 0.72, 0.0, 1.0)
             val eased = 1.0 - (1.0 - p).pow(3)
             val alpha = (1.0 - p).pow(1.4)
-            val cx = (l.x + nx * l.w).toFloat()
-            val cy = (l.y + ny * l.h).toFloat()
+            val bx = vx + clamp(nx, 0.0, 1.0) * vw
+            val by = vy + clamp(ny, 0.0, 1.0) * vh
+            val dx = (bx - cx) * rotScale
+            val dy = (by - cy) * rotScale
+            val px = (cx + dx * cosR - dy * sinR).toFloat()
+            val py = (cy + dx * sinR + dy * cosR).toFloat()
             val ringR = ((0.014 + 0.05 * eased) * unit).toFloat()
             val ringLw = max(1.5, unit * 0.0075).toFloat()
             // 内圈柔光
+            shapePaint.shader = null
             shapePaint.style = Paint.Style.FILL
             shapePaint.color = Color.argb((0.16 * alpha * 255).roundToInt().coerceIn(0, 255), 46, 107, 255)
-            canvas.drawCircle(cx, cy, ringR * 0.55f, shapePaint)
+            canvas.drawCircle(px, py, ringR * 0.55f, shapePaint)
             // 外环
             shapePaint.style = Paint.Style.STROKE
             shapePaint.strokeWidth = ringLw
             shapePaint.color = Color.argb((0.9 * alpha * 255).roundToInt().coerceIn(0, 255), 86, 136, 255)
-            canvas.drawCircle(cx, cy, ringR, shapePaint)
+            canvas.drawCircle(px, py, ringR, shapePaint)
             // 中心星点
             shapePaint.style = Paint.Style.FILL
             shapePaint.color = Color.argb((0.95 * alpha * 255).roundToInt().coerceIn(0, 255), 255, 255, 255)
-            canvas.drawCircle(cx, cy, (unit * 0.011).toFloat(), shapePaint)
+            canvas.drawCircle(px, py, (unit * 0.011).toFloat(), shapePaint)
         }
     }
 
