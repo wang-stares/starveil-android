@@ -325,13 +325,6 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
                     lineHeight = 19.sp,
                     modifier = Modifier.padding(top = 12.dp),
                 )
-                Text(
-                    "灵感与功能对标来自开源项目 DogSC（神烦老狗，MIT）。星幕是独立实现的 Android 版本，界面、品牌与代码均为原创，与原作者没有隶属关系。",
-                    color = StarColors.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
             }
         }
 
@@ -383,8 +376,6 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
         Column {
             GroupTitle("链接与致谢")
             SettingsCard {
-                SettingsLinkRow("DogSC 原项目") { openUrl(context, "https://github.com/laogou717/dogsc") }
-                ThinDivider(Modifier.padding(horizontal = 14.dp))
                 SettingsLinkRow("星幕 GitHub 仓库") { openUrl(context, UPDATE_REPO_URL) }
                 ThinDivider(Modifier.padding(horizontal = 14.dp))
                 SettingsLinkRow("作者 wang-stares") { openUrl(context, "https://github.com/wang-stares") }
