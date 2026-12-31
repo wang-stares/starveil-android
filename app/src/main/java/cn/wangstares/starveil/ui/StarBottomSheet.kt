@@ -46,6 +46,8 @@ fun StarBottomSheet(
     leading: GlyphKind? = null,
     onDismiss: () -> Unit,
     heightFraction: Float = 0.82f,
+    header: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
@@ -94,15 +96,23 @@ fun StarBottomSheet(
                 ) { Glyph(GlyphKind.ChevronDown, tint = StarColors.TextSecondary, size = 17.dp) }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(StarColors.Line))
+            if (header != null) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) { header() }
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
                     .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp),
                 content = content,
             )
+            if (footer != null) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(StarColors.Line))
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp)) { footer() }
+            } else {
+                Spacer(Modifier.navigationBarsPadding())
+            }
         }
     }
 }

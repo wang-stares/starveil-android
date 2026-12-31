@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette, Settings }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -185,6 +185,15 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
             drawCircle(tint, radius = w * 0.052f, center = p(0.58f, 0.32f))
             drawCircle(tint, radius = w * 0.052f, center = p(0.68f, 0.52f))
             drawCircle(tint, radius = w * 0.075f, center = p(0.43f, 0.64f), style = stroke)
+        }
+        GlyphKind.Settings -> {
+            // 三组滑杆：与桌面端设置按钮一致
+            val ys = floatArrayOf(0.26f, 0.5f, 0.74f)
+            val knobs = floatArrayOf(0.36f, 0.64f, 0.44f)
+            ys.forEachIndexed { i, y ->
+                drawLine(tint, p(0.16f, y), p(0.84f, y), sw * 0.9f, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.085f, center = p(knobs[i], y))
+            }
         }
         GlyphKind.Pencil -> {
             // 铅笔：斜向笔身 + 笔尖短线 + 底部落笔线

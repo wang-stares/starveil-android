@@ -152,7 +152,7 @@
 
 - **`updater/UpdateLogic.kt`**：纯 Kotlin 逻辑（SemVer 解析比较、GitHub Release JSON 解析、4 个下载源构造与 URL 白名单、API 兜底地址、Content-Range 解析、HTML Content-Type 识别、SHA-256 digest 解析、发布说明清洗），全部可 JVM 单测。
 - **`updater/UpdateManager.kt`**：`StateFlow<UpdateUiState>` 状态机；SharedPreferences 保存自动检查 / 自动下载开关、最近自动检查时间、已下载版本与路径；检查更新在 GitHub API 直连失败后依次走 `gh-proxy.com` / `gh-proxy.org`；下载协程使用 `HttpURLConnection` 按 1 MiB 分块 Range 请求（连接 5s / 读取 8s），6 秒内不足 128 KiB 判过慢，拒绝 HTML、校验 `Content-Range` 起点/总大小，每条线路最多失败 2 次后自动换源；`.part` 失败或取消时保留，继续下载从断点续传；完整后校验大小、SHA-256 与 APK Zip（含 `AndroidManifest.xml`）并重命名为 `filesDir/updates/StarVeil-v<version>.apk`。
-- **`ui/UpdateDialog.kt`**：全屏居中更新弹窗（版本对比 hero、自动更新开关、更新内容、单条进度条与当前线路、断点续传提示、错误提示、按阶段切换的「继续下载 / 立即安装 / 用浏览器打开发布页」按钮）；首页「更多」与顶部入口可触发安装；`ui/components/Glyphs.kt` 新增 Download / Refresh 图标。
+- **`ui/UpdateDialog.kt`**：全屏居中更新弹窗（版本对比 hero、自动更新开关、更新内容、单条进度条与当前线路、断点续传提示、错误提示、按阶段切换的「继续下载 / 立即安装 / 用浏览器打开发布页」按钮）；首页设置按钮与「设置 → 关于与更新」可触发安装；`ui/components/Glyphs.kt` 新增 Download / Refresh 图标。
 - **安装**：`FileProvider`（`${applicationId}.fileprovider`，路径 `res/xml/file_paths.xml` 指向 `filesDir/updates/`）+ `ACTION_VIEW`（`application/vnd.android.package-archive`），首次无「安装未知应用」权限时跳系统授权页，`MainActivity.onResume` 中自动续接安装。
 - **签名**：`app/build.gradle.kts` 的 `signingConfigs.stable` 引用仓库内 `keystore/starveil-dev.jks`（可用 `STARVEIL_STORE_PASSWORD` / `STARVEIL_KEY_ALIAS` / `STARVEIL_KEY_PASSWORD` 覆盖），debug / release 都使用该签名；这是自分发签名，正式上架商店前应替换为自己的发布密钥。
 
@@ -162,3 +162,11 @@
 - **录制回退**：`ScreenRecordService` 按 `请求帧率 → 180 → 165 → 144 → 120 → 90 → 60 → 30` 逐级尝试 `MediaRecorder.prepare()`，无法达到所选高帧率时自动改用设备真正能录的最高档并 Toast 提示，工程 `RecordConfig.fps` 记录实际帧率，避免直接失败。
 - **导出硬件上限**：`Exporter.resolveEncoderFps` 用 `MediaCodecInfo.VideoCapabilities.getSupportedFrameRatesFor(w, h)` 与 `areSizeAndRateSupported` 把 120 / 165 / 185 / 240 fps 收拢到当前 H.264 / HEVC 编码器在目标分辨率下真实支持的最高帧率；`ExportResult.fpsUsed` / `fpsLimited` 回传给完成页显示实际帧率与降档说明。
 - **UI**：`FpsPicker` 的预设行使用 `horizontalScroll`，窄屏可横向滑动查看全部 11 个预设；滑杆仍为 1 fps 步进。
+
+
+## 首页与设置家族式改版（v0.13.0）
+
+- `ui/HomeScreen.kt`：一级页面保持一屏不纵向滚动。顶部品牌 + 设置圆钮；大号「我的项目」标题；两张 `HomeActionCard` 入口卡（录制 / 导入，窄高屏自动压缩）；有项目时显示「全部项目」横向卡片行，无项目时显示 `EmptyHomeState`（图标、说明与三步流程）。移除原营销渐变主卡与「更多」里的 `FeatureCard` 功能推广。
+- `ui/SettingsSheet.kt`：复用 `StarBottomSheet`（新增固定 `header` / `footer` 插槽），顶部胶囊页签「通用 / 素材库 / 关于与更新」；通用含录制说明、保存位置与自动更新开关；素材库页内嵌 `LibraryContent`；关于页包含版本信息、检查更新、五步使用指南与外部链接。
+- `ui/HomeScreen.kt` 导入流程：`ActivityResultContracts.OpenMultipleDocuments()` 逐个 `ProjectStore.importFromUri`，单个视频直接 `onOpen` 进入剪辑台，多个视频留在首页并 toast 汇总；`ProjectPosterCard` 底部固定显示「继续剪辑 → / 重命名 / 删除」。
+- `ui/components/Glyphs.kt`：新增 `GlyphKind.Settings` 三组滑杆图标；`ui/StarBottomSheet.kt`：支持 `header`、`footer` 并保持底部导航栏安全区。
