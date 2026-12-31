@@ -22,6 +22,9 @@ import cn.wangstares.starveil.core.TransitionState
 import cn.wangstares.starveil.core.activeFrameSpans
 import cn.wangstares.starveil.core.buildFrameLayout
 import cn.wangstares.starveil.core.canvasSize
+import cn.wangstares.starveil.core.FPS_MAX
+import cn.wangstares.starveil.core.FPS_MIN
+import cn.wangstares.starveil.core.capFpsToHardware
 import cn.wangstares.starveil.core.clampFps
 import cn.wangstares.starveil.core.frameHit
 import cn.wangstares.starveil.core.needsOriginalAudioMix
@@ -48,6 +51,34 @@ internal fun videoCodecMime(codec: String): String =
     if (codec == "hevc") MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
 
 /**
+ * 查询当前设备编码器在指定分辨率下能支持的最高帧率，并把请求帧率收拢到该上限。
+ * 高刷手机屏幕可能 120/165/185/240Hz，但 H.264/HEVC 硬编在 1080P/4K 下各有自己的上限；
+ * 不查询就直接把 240 写进 MediaFormat 会导致 configure 直接失败，这里改为取硬件真实可用的最高值。
+ */
+internal fun resolveEncoderFps(mime: String, w: Int, h: Int, requested: Int): Int {
+    val req = clampFps(requested)
+    return try {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val caps = list.codecInfos.asSequence()
+            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, ignoreCase = true) } }
+            .mapNotNull { runCatching { it.getCapabilitiesForType(mime).videoCapabilities }.getOrNull() }
+            .firstOrNull { runCatching { it.isSizeSupported(w, h) }.getOrDefault(false) }
+            ?: return req
+        val hardwareMax = runCatching {
+            val range = caps.getSupportedFrameRatesFor(w, h)
+            range.upper.coerceAtMost(FPS_MAX.toDouble()).toInt()
+        }.getOrNull() ?: return req
+        var fps = capFpsToHardware(req, hardwareMax)
+        while (fps > FPS_MIN && !runCatching { caps.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(false)) {
+            fps--
+        }
+        fps
+    } catch (_: Exception) {
+        req
+    }
+}
+
+/**
  * Android 端导出管线：
  *   MediaMetadataRetriever 取帧 → FrameRenderer 合成 → MediaCodec(H.264 / HEVC，不支持 HEVC 自动回退) 编码
  *   → MediaMuxer 封装；音轨从原素材按时间线片段重映射时间戳直接复制（AAC 不重编码）。
@@ -62,6 +93,8 @@ object Exporter {
         val savedToGallery: Boolean,
         val usedCodec: String = "h264",
         val codecFallback: Boolean = false,
+        val fpsUsed: Int = 0,
+        val fpsLimited: Boolean = false,
     )
 
     suspend fun export(
@@ -168,7 +201,7 @@ object Exporter {
     ): ExportResult {
         val total = timelineDuration(project)
         if (total <= 0.05) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
-        val outFps = clampFps(options.fps)
+        val requestedFps = clampFps(options.fps)
         val (W, H) = canvasSize(project.scene.ratio, options.height)
         val scene = project.scene
         onProgress(Progress(1, "准备画布与背景"))
@@ -177,11 +210,6 @@ object Exporter {
         val canvas = Canvas(outBitmap)
         val pixels = IntArray(W * H)
 
-        val frameSpans = buildFrameLayout(project.segments, outFps.toDouble())
-        val totalFrames: Long = frameSpans.lastOrNull()?.endF ?: 0L
-        if (totalFrames <= 0) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
-
-        val temp = File(context.cacheDir, "starveil_export_$stamp.mp4")
         val hevcSupported = supportsEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, W, H)
         var usedCodec = targetVideoCodec(options.codec, hevcSupported)
         var mime = videoCodecMime(usedCodec)
@@ -196,6 +224,11 @@ object Exporter {
                 throw e
             }
         }
+        val outFps = resolveEncoderFps(mime, W, H, requestedFps)
+        val frameSpans = buildFrameLayout(project.segments, outFps.toDouble())
+        val totalFrames: Long = frameSpans.lastOrNull()?.endF ?: 0L
+        if (totalFrames <= 0) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
+        val temp = File(context.cacheDir, "starveil_export_$stamp.mp4")
         val bitrate = bitrateFor(W, H, outFps, options.quality, usedCodec)
         val videoFormat = MediaFormat.createVideoFormat(mime, W, H).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
@@ -402,6 +435,8 @@ object Exporter {
                 savedToGallery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
                 usedCodec = usedCodec,
                 codecFallback = options.codec == "hevc" && usedCodec != "hevc",
+                fpsUsed = outFps,
+                fpsLimited = outFps < requestedFps,
             )
         } catch (e: Exception) {
             runCatching { muxer?.release() }

@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.widget.Toast
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import cn.wangstares.starveil.MainActivity
@@ -133,7 +134,7 @@ class ScreenRecordService : Service() {
             fail("没有收到系统录屏授权，请重试")
             return
         }
-        val cfg = RecordConfig(
+        var cfg = RecordConfig(
             name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty().ifEmpty { "星幕录制" },
             fps = clampFps(intent.getIntExtra(EXTRA_FPS, 30)),
             mic = intent.getBooleanExtra(EXTRA_MIC, true),
@@ -170,26 +171,36 @@ class ScreenRecordService : Service() {
             }, Handler(Looper.getMainLooper()))
             projection = mp
 
-            // 3. 配置 MediaRecorder
-            @Suppress("DEPRECATION")
-            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
-            rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            if (cfg.mic) {
-                rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            // 3. 配置 MediaRecorder：高帧率受屏幕刷新率与硬件编码器限制，
+            // 请求 185/240 等帧率失败时自动逐级回退到设备真正能录的最高帧率（240→180→165→144→120→90→60→30）。
+            val requestedFps = cfg.fps
+            val attempts = (listOf(requestedFps, 180, 165, 144, 120, 90, 60, 30).filter { it <= requestedFps }).distinct()
+            var rec: MediaRecorder? = null
+            var lastError: Exception? = null
+            for (tryFps in attempts) {
+                var candidate: MediaRecorder? = null
+                try {
+                    candidate = buildRecorder(file, width, height, cfg.mic, tryFps)
+                    candidate.prepare()
+                    rec = candidate
+                    cfg = cfg.copy(fps = tryFps)
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    runCatching { candidate?.reset() }
+                    runCatching { candidate?.release() }
+                }
             }
-            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            rec.setVideoSize(width, height)
-            rec.setVideoFrameRate(cfg.fps)
-            rec.setVideoEncodingBitRate(bitrateFor(width, height, cfg.fps))
-            rec.setOutputFile(file.absolutePath)
-            if (cfg.mic) {
-                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                rec.setAudioSamplingRate(48000)
-                rec.setAudioEncodingBitRate(128000)
-                rec.setAudioChannels(1)
+            if (rec == null) {
+                throw lastError ?: IllegalStateException("设备没有可用的录屏编码器")
             }
-            rec.prepare()
+            if (cfg.fps != requestedFps) {
+                Toast.makeText(
+                    this,
+                    "此设备/屏幕不支持 ${requestedFps} fps 录制，已自动改用 ${cfg.fps} fps",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
             recorder = rec
 
             // 4. 创建 VirtualDisplay 并开始录制
@@ -297,6 +308,33 @@ class ScreenRecordService : Service() {
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
         }
         return dm
+    }
+
+    private fun buildRecorder(file: File, width: Int, height: Int, mic: Boolean, fps: Int): MediaRecorder {
+        @Suppress("DEPRECATION")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+        try {
+            rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            if (mic) {
+                rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            }
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            rec.setVideoSize(width, height)
+            rec.setVideoFrameRate(fps)
+            rec.setVideoEncodingBitRate(bitrateFor(width, height, fps))
+            rec.setOutputFile(file.absolutePath)
+            if (mic) {
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioSamplingRate(48000)
+                rec.setAudioEncodingBitRate(128000)
+                rec.setAudioChannels(1)
+            }
+            return rec
+        } catch (e: Exception) {
+            runCatching { rec.release() }
+            throw e
+        }
     }
 
     private fun bitrateFor(w: Int, h: Int, fps: Int): Int {

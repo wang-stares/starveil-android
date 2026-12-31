@@ -187,9 +187,15 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                             if (!res.displayName.endsWith(".m4a")) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "视频编码 ${if (res.usedCodec == "hevc") "H.265 (HEVC)" else "H.264"}",
+                                    "视频编码 ${if (res.usedCodec == "hevc") "H.265 (HEVC)" else "H.264"} · ${if (res.fpsUsed > 0) "${res.fpsUsed} fps" else "帧率保持"}",
                                     color = StarColors.Violet300, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
                                 )
+                                if (res.fpsLimited) {
+                                    Text(
+                                        "此设备编码器最高支持 ${res.fpsUsed} fps，已按 ${res.fpsUsed} fps 导出。",
+                                        color = StarColors.Amber, fontSize = 11.sp, lineHeight = 16.sp,
+                                    )
+                                }
                                 if (res.codecFallback) {
                                     Text(
                                         "此设备没有可用的 HEVC 编码器，已自动改用 H.264 导出。",

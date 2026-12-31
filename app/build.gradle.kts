@@ -13,8 +13,8 @@ android {
         applicationId = "cn.wangstares.starveil"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.11.1"
+        versionCode = 16
+        versionName = "0.12.0"
         vectorDrawables { useSupportLibrary = true }
     }
 

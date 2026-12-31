@@ -234,7 +234,7 @@ class LibraryStore(context: Context) {
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
             val fpsRaw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
-            val fps = if (fpsRaw != null && fpsRaw in 5.0..120.0) fpsRaw else 30.0
+            val fps = if (fpsRaw != null && fpsRaw in 5.0..240.0) fpsRaw else 30.0
             return Pair(0L, cn.wangstares.starveil.model.Asset("", w, h, durMs / 1000.0, fps, hasAudio))
         } finally {
             retriever.release()

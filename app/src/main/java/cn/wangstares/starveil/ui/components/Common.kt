@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -386,7 +388,7 @@ fun LabeledSlider(
     }
 }
 
-/** 帧率无级调节：15–60 fps 连续滑杆 + 常用帧率快捷键。 */
+/** 帧率无级调节：15–240 fps 连续滑杆 + 可横向滑动的常用帧率快捷键。 */
 @Composable
 fun FpsPicker(
     fps: Int,
@@ -410,7 +412,11 @@ fun FpsPicker(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("常用", color = StarColors.TextMuted, fontSize = 11.sp)
             Spacer(Modifier.width(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 FPS_PRESETS.forEach { n ->
                     val active = value == n
                     Box(
@@ -419,7 +425,7 @@ fun FpsPicker(
                             .clip(RoundedCornerShape(50))
                             .background(if (active) StarColors.Violet500 else Color(0xFFF1F3F7))
                             .clickable { onChange(n) }
-                            .padding(horizontal = 11.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -431,8 +437,8 @@ fun FpsPicker(
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Text("15–60 无级", color = StarColors.TextMuted, fontSize = 10.5.sp)
+            Spacer(Modifier.width(8.dp))
+            Text("$FPS_MIN–$FPS_MAX 无级", color = StarColors.TextMuted, fontSize = 10.5.sp)
         }
     }
 }

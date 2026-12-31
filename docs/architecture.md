@@ -128,7 +128,7 @@
 
 ## 校验与测试
 
-- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，54 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`FpsTest`（15–60 夹取、连续整数、素材默认帧率、预设合法）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）、`UpdateLogicTest`（SemVer 比较、Release JSON 解析、速率限制错误、APK 资产选择、digest 解析、URL 白名单、API 兜底地址、Content-Range 解析、HTML 类型识别、发布说明清理与单位格式化）。纯 Kotlin 逻辑不依赖 Android 运行时。
+- **JVM 单元测试**（`app/src/test/java/cn/wangstares/starveil/`，54 项）：`GeometryTest`（clamp/smoothstep/画布尺寸/布局/运镜会话合并与峰值/flow 额外推进/可见矩形/时间线映射）、`ColorMathTest`（HSV ↔ HEX 往返、规范色值、亮度）、`SrtTest`（时间格式、解析容错、往返）、`FpsTest`（15–240 夹取、连续整数、素材默认帧率、120 / 165 / 185 / 240 预设、硬件帧率上限夹取）、`ModelsTest`（project.json 往返、忽略未知字段、默认值、预设结构）、`UserPresetsTest`（编解码、重名去重、长度限制）、`UpdateLogicTest`（SemVer 比较、Release JSON 解析、速率限制错误、APK 资产选择、digest 解析、URL 白名单、API 兜底地址、Content-Range 解析、HTML 类型识别、发布说明清理与单位格式化）。纯 Kotlin 逻辑不依赖 Android 运行时。
 - **Android Lint**：`./gradlew lintDebug` 0 error（`windowLightNavigationBar` 标明 `tools:targetApi="27"`；`rememberVideoCover` 不再用 `produceState`）。
 - **构建校验**：`./gradlew assembleDebug` + `aapt dump badging` 核对 `versionCode/versionName`。
 
@@ -155,3 +155,10 @@
 - **`ui/UpdateDialog.kt`**：全屏居中更新弹窗（版本对比 hero、自动更新开关、更新内容、单条进度条与当前线路、断点续传提示、错误提示、按阶段切换的「继续下载 / 立即安装 / 用浏览器打开发布页」按钮）；首页「更多」与顶部入口可触发安装；`ui/components/Glyphs.kt` 新增 Download / Refresh 图标。
 - **安装**：`FileProvider`（`${applicationId}.fileprovider`，路径 `res/xml/file_paths.xml` 指向 `filesDir/updates/`）+ `ACTION_VIEW`（`application/vnd.android.package-archive`），首次无「安装未知应用」权限时跳系统授权页，`MainActivity.onResume` 中自动续接安装。
 - **签名**：`app/build.gradle.kts` 的 `signingConfigs.stable` 引用仓库内 `keystore/starveil-dev.jks`（可用 `STARVEIL_STORE_PASSWORD` / `STARVEIL_KEY_ALIAS` / `STARVEIL_KEY_PASSWORD` 覆盖），debug / release 都使用该签名；这是自分发签名，正式上架商店前应替换为自己的发布密钥。
+
+## 高帧率录制与导出（v0.12.0）
+
+- **统一区间**：`core/Fps.kt` 的 `FPS_MIN` / `FPS_MAX` 为 15 / 240，`FPS_PRESETS` 扩充到 24 / 30 / 50 / 60 / 90 / 120 / 144 / 165 / 180 / 185 / 240；`clampFps` 同时服务录制、导出与 UI，`fpsFromAsset` 默认跟随素材帧率（300 fps 以上封顶 240）。
+- **录制回退**：`ScreenRecordService` 按 `请求帧率 → 180 → 165 → 144 → 120 → 90 → 60 → 30` 逐级尝试 `MediaRecorder.prepare()`，无法达到所选高帧率时自动改用设备真正能录的最高档并 Toast 提示，工程 `RecordConfig.fps` 记录实际帧率，避免直接失败。
+- **导出硬件上限**：`Exporter.resolveEncoderFps` 用 `MediaCodecInfo.VideoCapabilities.getSupportedFrameRatesFor(w, h)` 与 `areSizeAndRateSupported` 把 120 / 165 / 185 / 240 fps 收拢到当前 H.264 / HEVC 编码器在目标分辨率下真实支持的最高帧率；`ExportResult.fpsUsed` / `fpsLimited` 回传给完成页显示实际帧率与降档说明。
+- **UI**：`FpsPicker` 的预设行使用 `horizontalScroll`，窄屏可横向滑动查看全部 11 个预设；滑杆仍为 1 fps 步进。
