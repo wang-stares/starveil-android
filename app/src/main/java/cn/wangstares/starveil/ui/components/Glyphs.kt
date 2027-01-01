@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette, Settings }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette, Settings, Type }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -78,6 +78,11 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
             drawRoundRect(tint, p(0.14f, 0.22f), Size(w * 0.72f, h * 0.56f), CornerRadius(w * 0.12f), style = stroke)
             drawLine(tint, p(0.28f, 0.56f), p(0.72f, 0.56f), sw, StrokeCap.Round)
             drawLine(tint, p(0.34f, 0.42f), p(0.66f, 0.42f), sw, StrokeCap.Round)
+        }
+        GlyphKind.Type -> {
+            drawLine(tint, p(0.2f, 0.24f), p(0.8f, 0.24f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.5f, 0.24f), p(0.5f, 0.78f), sw, StrokeCap.Round)
+            drawLine(tint, p(0.34f, 0.8f), p(0.66f, 0.8f), sw, StrokeCap.Round)
         }
         GlyphKind.Marker -> {
             drawLine(tint, p(0.3f, 0.16f), p(0.3f, 0.86f), sw, StrokeCap.Round)

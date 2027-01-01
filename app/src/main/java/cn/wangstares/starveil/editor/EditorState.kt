@@ -7,6 +7,8 @@ import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.core.ZoomSession
 import cn.wangstares.starveil.core.buildTimelineLayout
 import cn.wangstares.starveil.core.clamp
+import cn.wangstares.starveil.core.buildTitleFromPreset
+import cn.wangstares.starveil.core.sanitizeTitle
 import cn.wangstares.starveil.core.clipSpeed
 import cn.wangstares.starveil.core.defaultAnimation
 import cn.wangstares.starveil.core.defaultTransition
@@ -23,6 +25,7 @@ import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Scene
 import cn.wangstares.starveil.model.ScenePreset
 import cn.wangstares.starveil.model.Segment
+import cn.wangstares.starveil.model.TitleLayer
 import cn.wangstares.starveil.model.ZoomStyle
 import kotlin.math.max
 import kotlin.math.min
@@ -48,6 +51,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
     var saved by mutableStateOf(true)
     var selectedSegmentId by mutableStateOf<String?>(initial.segments.firstOrNull()?.id)
     var selectedCaptionId by mutableStateOf<String?>(null)
+    var selectedTitleId by mutableStateOf<String?>(null)
     var historyVersion by mutableStateOf(0)
         private set
 
@@ -101,6 +105,9 @@ class EditorState(val store: ProjectStore, initial: Project) {
         }
         if (selectedCaptionId != null && project.captions.none { it.id == selectedCaptionId }) {
             selectedCaptionId = null
+        }
+        if (selectedTitleId != null && project.titles.none { it.id == selectedTitleId }) {
+            selectedTitleId = null
         }
     }
 
@@ -188,6 +195,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
         if (project.segments.none { it.id == id }) return
         selectedSegmentId = id
         selectedCaptionId = null
+        selectedTitleId = null
     }
 
     /** 更新选中片段（变速 / 裁剪 / 旋转 / 动画 / 转场），自动做参数限幅。 */
@@ -235,6 +243,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
         val cap = Caption(Ids.new("cap"), start, end, "双击编辑字幕")
         mutate { p -> p.copy(captions = (p.captions + cap).sortedBy { it.start }) }
         selectedCaptionId = cap.id
+        selectedTitleId = null
         return cap
     }
 
@@ -249,6 +258,48 @@ class EditorState(val store: ProjectStore, initial: Project) {
 
     fun replaceCaptions(list: List<Caption>) {
         mutate { p -> p.copy(captions = list) }
+    }
+
+    /* ------------------------------ 标题图层 ------------------------------ */
+
+    /** 在播放头添加一条标题，并跳到入场动画完成处，选中后立刻能看到完整标题。 */
+    fun addTitleAtPlayhead(presetId: String = "hero"): TitleLayer? {
+        val total = duration
+        if (total <= 0.05) return null
+        val title = buildTitleFromPreset(presetId, Ids.new("ttl"), t, total)
+        mutate { p -> p.copy(titles = (p.titles + title).sortedBy { it.start }) }
+        selectedTitleId = title.id
+        selectedCaptionId = null
+        val showAt = min(0.45, max(0.05, (title.end - title.start) * 0.35))
+        jumpTo(title.start + showAt)
+        return title
+    }
+
+    fun selectTitle(id: String, seek: Boolean = true) {
+        val item = project.titles.firstOrNull { it.id == id } ?: return
+        selectedTitleId = id
+        selectedCaptionId = null
+        if (seek) {
+            val showAt = min(0.45, max(0.05, (item.end - item.start) * 0.35))
+            jumpTo(item.start + showAt)
+        }
+    }
+
+    /** 修改一条标题并自动做时间 / 数值限幅；排序保持按开始时间。 */
+    fun updateTitle(id: String, block: (TitleLayer) -> TitleLayer) {
+        mutate { p ->
+            val total = timelineDuration(p)
+            p.copy(
+                titles = p.titles.map { t ->
+                    if (t.id == id) sanitizeTitle(block(t), total) ?: t else t
+                }.sortedBy { it.start }
+            )
+        }
+    }
+
+    fun deleteTitle(id: String) {
+        mutate { p -> p.copy(titles = p.titles.filter { it.id != id }) }
+        if (selectedTitleId == id) selectedTitleId = null
     }
 
     /* ------------------------------ 标记与点击 ------------------------------ */

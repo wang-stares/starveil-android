@@ -27,6 +27,7 @@ import cn.wangstares.starveil.core.hexRgb
 import cn.wangstares.starveil.core.rotationCoverScale
 import cn.wangstares.starveil.core.sanitizeCrop
 import cn.wangstares.starveil.core.smoothstep
+import cn.wangstares.starveil.core.titleAnimState
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.core.visibleRect
 import cn.wangstares.starveil.core.zoomAt
@@ -73,6 +74,8 @@ class FrameRenderer(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val titleShapePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val noisePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var noiseTile: Bitmap? = null
     private val noiseMatrix = Matrix()
@@ -195,6 +198,8 @@ class FrameRenderer(
         }
         // 字幕在转场之外只画一次，避免重影
         drawCaptions(canvas, timelineT)
+        // 独立标题图层叠在画面与字幕之上
+        drawTitles(canvas, timelineT)
     }
 
     /** 渲染单个片段图层：底图（背景+阴影+背框）+ 裁剪/旋转/动画后的画面 + 质感 + 涟漪 + 描边 + 前框。 */
@@ -612,6 +617,125 @@ class FrameRenderer(
             shapePaint.style = Paint.Style.FILL
             shapePaint.color = Color.argb((0.95 * alpha * 255).roundToInt().coerceIn(0, 255), 255, 255, 255)
             canvas.drawCircle(px, py, (unit * 0.011).toFloat(), shapePaint)
+        }
+    }
+
+    /* ------------------------------ 独立标题图层 ------------------------------ */
+
+    private fun titleColor(hex: String, alpha: Double): Int {
+        val c = hexRgb(hex)
+        return Color.argb(
+            (alpha.coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255),
+            c[0].roundToInt().coerceIn(0, 255),
+            c[1].roundToInt().coerceIn(0, 255),
+            c[2].roundToInt().coerceIn(0, 255),
+        )
+    }
+
+    /** 布局与桌面 compose.ts 的 drawTitleLayer、Rust build_title_raster 对齐。 */
+    private fun drawTitles(canvas: Canvas, timelineT: Double) {
+        val wf = width.toFloat()
+        val hf = height.toFloat()
+        val regularFace = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        for (title in project.titles) {
+            val anim = titleAnimState(title, timelineT) ?: continue
+            val rawText = title.text
+            val rawSub = title.subtext.trim()
+            val hasSub = rawSub.isNotEmpty()
+            val lines = if (rawText.isEmpty()) emptyList() else rawText.split('\n')
+            if (lines.none { it.trim().isNotEmpty() } && !hasSub) continue
+
+            val baseFs = max(10f, (height * title.size.coerceIn(2.2, 18.0) / 100.0).toFloat())
+            val baseFs2 = baseFs * 0.46f
+            val mainFace = Typeface.create(Typeface.DEFAULT, if (title.bold) Typeface.BOLD else Typeface.NORMAL)
+
+            var measuredMain = 0f
+            if (lines.isNotEmpty()) {
+                titlePaint.typeface = mainFace
+                titlePaint.textSize = baseFs
+                for (line in lines) measuredMain = max(measuredMain, titlePaint.measureText(line))
+            }
+            var measuredSub = 0f
+            if (hasSub) {
+                titlePaint.typeface = regularFace
+                titlePaint.textSize = baseFs2
+                measuredSub = titlePaint.measureText(rawSub)
+            }
+            val maxMeasured = max(measuredMain, measuredSub)
+            val maxTextW = wf * 0.86f
+            val fit = if (maxMeasured > maxTextW && maxMeasured > 0f) maxTextW / maxMeasured else 1f
+            val fs = baseFs * fit
+            val fs2 = baseFs2 * fit
+            val padX = fs * 0.62f
+            val padY = fs * 0.34f
+            val lineH1 = fs * 1.18f
+            val lineH2 = fs2 * 1.35f
+            val gap = if (hasSub && lines.isNotEmpty()) fs * 0.12f else 0f
+            val boxW = max(4f, maxMeasured * fit + padX * 2f)
+            val boxH = max(4f, padY * 2f + lines.size * lineH1 + gap + if (hasSub) lineH2 else 0f)
+            val cx = wf * (title.x.coerceIn(0.0, 100.0) / 100.0).toFloat()
+            val cy = hf * (title.y.coerceIn(0.0, 100.0) / 100.0).toFloat()
+            val bx = cx - boxW / 2f
+            val by = cy - boxH / 2f
+            val align = if (title.align == "left" || title.align == "right") title.align else "center"
+            val anchorX = when (align) {
+                "left" -> bx + padX
+                "right" -> bx + boxW - padX
+                else -> cx
+            }
+            val textAlign = when (align) {
+                "left" -> Paint.Align.LEFT
+                "right" -> Paint.Align.RIGHT
+                else -> Paint.Align.CENTER
+            }
+
+            canvas.save()
+            canvas.translate(cx, cy + (anim.dyEm * fs).toFloat())
+            canvas.scale(anim.scale.toFloat(), anim.scale.toFloat())
+            canvas.translate(-cx, -cy)
+
+            val bgAlpha = (title.bgOpacity / 100.0).coerceIn(0.0, 1.0)
+            if (bgAlpha > 0.005) {
+                val radius = min(boxH * 0.34f, fs * 0.42f)
+                titleShapePaint.style = Paint.Style.FILL
+                titleShapePaint.color = titleColor(title.bgColor, bgAlpha * anim.alpha)
+                canvas.drawRoundRect(bx, by, bx + boxW, by + boxH, radius, radius, titleShapePaint)
+                titleShapePaint.style = Paint.Style.STROKE
+                titleShapePaint.strokeWidth = max(1f, hf * 0.0014f)
+                titleShapePaint.color = Color.argb((0.08 * anim.alpha * 255.0).roundToInt().coerceIn(0, 255), 255, 255, 255)
+                canvas.drawRoundRect(bx, by, bx + boxW, by + boxH, radius, radius, titleShapePaint)
+                titleShapePaint.style = Paint.Style.FILL
+            }
+
+            titlePaint.textAlign = textAlign
+            titlePaint.typeface = mainFace
+            titlePaint.textSize = fs
+            val shadowColor = Color.argb((0.42 * anim.alpha * 255.0).roundToInt().coerceIn(0, 255), 0, 0, 0)
+            val fm1 = titlePaint.fontMetrics
+            for (i in lines.indices) {
+                val centerY = by + padY + lineH1 * (i + 0.5f)
+                val baseline = centerY - (fm1.ascent + fm1.descent) / 2f
+                titlePaint.color = shadowColor
+                canvas.drawText(lines[i], anchorX + fs * 0.03f, baseline + fs * 0.045f, titlePaint)
+            }
+            titlePaint.color = titleColor(title.color, anim.alpha)
+            for (i in lines.indices) {
+                val centerY = by + padY + lineH1 * (i + 0.5f)
+                val baseline = centerY - (fm1.ascent + fm1.descent) / 2f
+                canvas.drawText(lines[i], anchorX, baseline, titlePaint)
+            }
+            if (hasSub) {
+                titlePaint.typeface = regularFace
+                titlePaint.textSize = fs2
+                val fm2 = titlePaint.fontMetrics
+                val centerY = by + padY + lines.size * lineH1 + gap + lineH2 * 0.5f
+                val baseline = centerY - (fm2.ascent + fm2.descent) / 2f
+                titlePaint.color = Color.argb((0.32 * anim.alpha * 255.0).roundToInt().coerceIn(0, 255), 0, 0, 0)
+                canvas.drawText(rawSub, anchorX + fs2 * 0.03f, baseline + fs2 * 0.045f, titlePaint)
+                titlePaint.color = titleColor(title.color, anim.alpha * 0.82)
+                canvas.drawText(rawSub, anchorX, baseline, titlePaint)
+            }
+            canvas.restore()
         }
     }
 

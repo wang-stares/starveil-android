@@ -44,8 +44,17 @@ import cn.wangstares.starveil.core.ENTER_ANIMATIONS
 import cn.wangstares.starveil.core.EXIT_ANIMATIONS
 import cn.wangstares.starveil.core.FULL_CROP
 import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.TITLE_ANIM_MAX
+import cn.wangstares.starveil.core.TITLE_ANIM_MIN
+import cn.wangstares.starveil.core.TITLE_ENTER_OPTIONS
+import cn.wangstares.starveil.core.TITLE_EXIT_OPTIONS
+import cn.wangstares.starveil.core.TITLE_PRESETS
+import cn.wangstares.starveil.core.TITLE_SIZE_MAX
+import cn.wangstares.starveil.core.TITLE_SIZE_MIN
+import cn.wangstares.starveil.core.TITLE_SPOTS
 import cn.wangstares.starveil.core.TRANSITIONS
 import cn.wangstares.starveil.core.UserPresets
+import cn.wangstares.starveil.core.applyTitlePresetStyle
 import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.core.clipSpeed
 import cn.wangstares.starveil.core.cropForAspect
@@ -58,6 +67,8 @@ import cn.wangstares.starveil.editor.sourceToTimeline
 import cn.wangstares.starveil.model.CropRect
 import cn.wangstares.starveil.model.ScenePreset
 import cn.wangstares.starveil.model.ScenePresets
+import kotlin.math.max
+import kotlin.math.min
 import cn.wangstares.starveil.ui.components.GhostButton
 import cn.wangstares.starveil.ui.components.GlassCard
 import cn.wangstares.starveil.ui.components.Glyph
@@ -627,6 +638,295 @@ fun MotionSheetContent(
         }
         }
         Spacer(Modifier.height(4.dp))
+    }
+}
+
+/* ============================== 标题图层面板 ============================== */
+
+private val TITLE_TEXT_SWATCHES = listOf("#FFFFFF", "#FFE08A", "#BBD3FF", "#7CE0C3", "#FFC97A", "#FF9FB2")
+private val TITLE_BG_SWATCHES = listOf("#0B1220", "#14265A", "#2E6BFF", "#1F2937", "#3D2C2F", "#0C3A56")
+
+@Composable
+fun TitleSheetContent(state: EditorState, toast: (String) -> Unit) {
+    val p = state.project
+    val titles = p.titles.sortedBy { it.start }
+    var pickerTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // titleId to "color" / "bgColor"
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("添加标题图层")
+        TITLE_PRESETS.chunked(2).forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowPresets.forEach { preset ->
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(StarColors.Panel)
+                            .border(1.dp, StarColors.Line, RoundedCornerShape(14.dp))
+                            .clickable {
+                                val created = state.addTitleAtPlayhead(preset.id)
+                                toast(if (created != null) "已添加「${preset.name}」，直接改文字就行" else "时间线太短，暂时无法添加标题")
+                            }
+                            .padding(9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(StarColors.AccentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) { Glyph(GlyphKind.Type, tint = StarColors.Violet300, size = 16.dp) }
+                        Column(Modifier.weight(1f)) {
+                            Text(preset.name, color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(preset.blurb, color = StarColors.TextMuted, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+
+        SectionLabel("全部标题 · ${titles.size} 条")
+        if (titles.isEmpty()) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp), shape = RoundedCornerShape(16.dp)) {
+                Text("还没有标题图层", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "选上面任意一个样式，就能在播放头加入独立文字标题。标题叠在画面与字幕上方，不改原视频；位置、字号、颜色、底框和入出场动画都能改，并会一起导出到成片。",
+                    color = StarColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+            }
+        }
+
+        titles.forEach { title ->
+            val selected = title.id == state.selectedTitleId
+            val titleId = title.id
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) StarColors.AccentSoft else StarColors.Panel)
+                    .border(1.dp, if (selected) StarColors.Violet400.copy(alpha = 0.75f) else StarColors.Line, RoundedCornerShape(14.dp))
+                    .padding(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { state.selectTitle(title.id) },
+                ) {
+                    Box(
+                        Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)).background(StarColors.AccentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("T", color = StarColors.Violet300, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title.text.lineSequence().firstOrNull().orEmpty().ifBlank { "（空标题）" },
+                            color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("${timeShort(title.start)} → ${timeShort(title.end)}", color = StarColors.Violet300, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape).clickable {
+                            state.deleteTitle(title.id)
+                            toast("已删除标题")
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(GlyphKind.Trash, tint = StarColors.TextMuted, size = 13.dp) }
+                }
+
+                if (selected) {
+                    CaptionField(title.text, "主标题文字（可换行）", true) { value ->
+                        state.updateTitle(titleId) { it.copy(text = value) }
+                    }
+                    CaptionField(title.subtext, "副标题 / 补充说明（可选）", false) { value ->
+                        state.updateTitle(titleId) { it.copy(subtext = value) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 7.dp)) {
+                        SmallChip("起点 = 播放头") {
+                            val ns = state.t.coerceIn(0.0, state.duration)
+                            if (title.end - ns >= 0.1) {
+                                state.updateTitle(titleId) { it.copy(start = min(ns, it.end - 0.1)) }
+                                toast("标题起点已对齐播放头")
+                            } else toast("播放头太靠后，标题至少要留 0.1 秒")
+                        }
+                        SmallChip("终点 = 播放头") {
+                            val ne = state.t.coerceIn(0.0, state.duration)
+                            if (ne - title.start >= 0.1) {
+                                state.updateTitle(titleId) { it.copy(end = max(ne, it.start + 0.1)) }
+                                toast("标题终点已对齐播放头")
+                            } else toast("播放头太靠前，标题至少要留 0.1 秒")
+                        }
+                    }
+                    val maxDur = max(0.4f, min(8.0, state.duration - title.start).toFloat())
+                    if (maxDur > 0.5f) {
+                        LabeledSlider(
+                            "标题时长",
+                            fmt1(title.end - title.start) + " s",
+                            (title.end - title.start).toFloat().coerceIn(min(0.4f, maxDur), maxDur),
+                            0.4f..maxDur,
+                            { v -> state.updateTitle(titleId) { it.copy(end = min(state.duration, it.start + v.toDouble())) } },
+                        )
+                    }
+
+                    Text("套用样式", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+                    TITLE_PRESETS.chunked(2).forEach { rowPresets ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rowPresets.forEach { preset ->
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(StarColors.Panel)
+                                        .border(1.dp, StarColors.Line, RoundedCornerShape(9.dp))
+                                        .clickable {
+                                            state.updateTitle(titleId) { applyTitlePresetStyle(it, preset.id) }
+                                            toast("已套用「${preset.name}」样式，文字与时间保持不变")
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) { Text(preset.name, color = StarColors.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium) }
+                            }
+                        }
+                    }
+
+                    Text("位置", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+                    TITLE_SPOTS.chunked(3).forEach { rowSpots ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            rowSpots.forEach { spot ->
+                                val active = abs(title.x - spot.x) < 0.6 && abs(title.y - spot.y) < 0.6
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) StarColors.AccentSoft else Color(0xFFF3F5F9))
+                                        .border(1.dp, if (active) StarColors.Violet400.copy(alpha = 0.55f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .clickable { state.updateTitle(titleId) { it.copy(x = spot.x, y = spot.y) } },
+                                    contentAlignment = Alignment.Center,
+                                ) { Text(spot.label, color = if (active) StarColors.Violet300 else StarColors.TextSecondary, fontSize = 10.5.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) }
+                            }
+                        }
+                    }
+                    LabeledSlider("水平位置", "${title.x.roundToInt()}%", title.x.toFloat(), 0f..100f, { v -> state.updateTitle(titleId) { it.copy(x = v.toDouble()) } })
+                    LabeledSlider("垂直位置", "${title.y.roundToInt()}%", title.y.toFloat(), 0f..100f, { v -> state.updateTitle(titleId) { it.copy(y = v.toDouble()) } })
+                    LabeledSlider("字号", fmt1(title.size) + "%", title.size.toFloat(), TITLE_SIZE_MIN.toFloat()..TITLE_SIZE_MAX.toFloat(), { v -> state.updateTitle(titleId) { it.copy(size = v.toDouble()) } })
+
+                    Text("对齐", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Segmented(
+                        options = listOf("left" to "左对齐", "center" to "居中", "right" to "右对齐"),
+                        selected = title.align,
+                        onSelect = { v -> state.updateTitle(titleId) { it.copy(align = v) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SwitchRow(
+                        title = "粗体",
+                        subtitle = null,
+                        checked = title.bold,
+                        onChange = { v -> state.updateTitle(titleId) { it.copy(bold = v) } },
+                    )
+
+                    Text("文字颜色", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TITLE_TEXT_SWATCHES.forEach { hex ->
+                            val active = title.color.equals(hex, ignoreCase = true)
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex.toColorInt()))
+                                    .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                                    .clickable { state.updateTitle(titleId) { it.copy(color = hex) } }
+                            )
+                        }
+                        val customText = runCatching { Color(title.color.toColorInt()) }.getOrNull()
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(customText ?: StarColors.AccentSoft)
+                                .border(1.dp, StarColors.Violet400.copy(alpha = 0.7f), CircleShape)
+                                .clickable { pickerTarget = titleId to "color" },
+                            contentAlignment = Alignment.Center,
+                        ) { Glyph(GlyphKind.Palette, tint = if (customText != null && TITLE_TEXT_SWATCHES.none { it.equals(title.color, true) }) Color.White else StarColors.Violet500, size = 12.dp) }
+                    }
+
+                    Text("底框颜色", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TITLE_BG_SWATCHES.forEach { hex ->
+                            val active = title.bgColor.equals(hex, ignoreCase = true)
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex.toColorInt()))
+                                    .border(if (active) 2.dp else 1.dp, if (active) StarColors.Violet500 else StarColors.LineStrong, CircleShape)
+                                    .clickable { state.updateTitle(titleId) { it.copy(bgColor = hex) } }
+                            )
+                        }
+                        val customBg = runCatching { Color(title.bgColor.toColorInt()) }.getOrNull()
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(customBg ?: StarColors.AccentSoft)
+                                .border(1.dp, StarColors.Violet400.copy(alpha = 0.7f), CircleShape)
+                                .clickable { pickerTarget = titleId to "bgColor" },
+                            contentAlignment = Alignment.Center,
+                        ) { Glyph(GlyphKind.Palette, tint = if (customBg != null && TITLE_BG_SWATCHES.none { it.equals(title.bgColor, true) }) Color.White else StarColors.Violet500, size = 12.dp) }
+                    }
+                    LabeledSlider("底框浓度", "${title.bgOpacity.roundToInt()}%", title.bgOpacity.toFloat(), 0f..100f, { v -> state.updateTitle(titleId) { it.copy(bgOpacity = v.toDouble()) } })
+
+                    Text("入场动画", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+                    Segmented(
+                        options = TITLE_ENTER_OPTIONS.map { it.value to it.label },
+                        selected = title.enter,
+                        onSelect = { v -> state.updateTitle(titleId) { it.copy(enter = v) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("出场动画", color = StarColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+                    Segmented(
+                        options = TITLE_EXIT_OPTIONS.map { it.value to it.label },
+                        selected = title.exit,
+                        onSelect = { v -> state.updateTitle(titleId) { it.copy(exit = v) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LabeledSlider(
+                        "动画时长", fmt2(title.animDuration) + " s", title.animDuration.toFloat(),
+                        TITLE_ANIM_MIN.toFloat()..TITLE_ANIM_MAX.toFloat(),
+                        { v -> state.updateTitle(titleId) { it.copy(animDuration = v.toDouble()) } },
+                    )
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    val sub = title.subtext.trim()
+                    if (sub.isNotEmpty()) {
+                        Text(sub, color = StarColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Text("${title.enter} 入场 · ${title.exit} 出场 · 字号 ${fmt1(title.size)}%", color = StarColors.TextMuted, fontSize = 10.5.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+
+    val target = pickerTarget
+    if (target != null) {
+        val item = p.titles.firstOrNull { it.id == target.first }
+        if (item != null) {
+            val isText = target.second == "color"
+            ColorPickerDialog(
+                initialHex = if (isText) item.color else item.bgColor,
+                title = if (isText) "标题文字颜色" else "标题底框颜色",
+                extraSwatches = if (isText) TITLE_TEXT_SWATCHES else TITLE_BG_SWATCHES,
+                onDismiss = { pickerTarget = null },
+                onConfirm = { hex ->
+                    state.updateTitle(item.id) { if (isText) it.copy(color = hex) else it.copy(bgColor = hex) }
+                    pickerTarget = null
+                    toast(if (isText) "标题文字颜色已改为 $hex" else "标题底框颜色已改为 $hex")
+                },
+            )
+        }
     }
 }
 

@@ -16,7 +16,7 @@
 │ EditorState（project / t / playing / 撤销重做栈）
 │   ├─ PreviewFrame：PreviewEngine → FrameRenderer(小尺寸) → ImageBitmap（同源时间复用上一帧）
 │   ├─ EditorTimeline：居中播放头胶片时间线（缩略图 / 可拖拽字幕轨 / 运镜事件轨）
-│   ├─ EditorToolSheet：剪辑 / 运镜 / 字幕 / 画布 四个底部弹出面板
+│   ├─ EditorToolSheet：剪辑 / 音乐 / 运镜 / 调色 / 字幕 / 标题 / 画布 七个底部弹出面板
 │   ├─ ColorPickerDialog / TextInputDialog：HSV 取色器、预设命名与工程重命名
 │   ├─ UserPresets：filesDir/user_scene_presets.json（我的场景预设）
 │   └─ 自动保存：project 变化后 550ms → ProjectStore.save
@@ -34,11 +34,12 @@
 
 与 Windows 端 `project.json` 相同的 camelCase 结构，`StarJson`（`encodeDefaults = true, ignoreUnknownKeys = true`）：
 
-- `Project { id, name, createdAt, updatedAt, asset, clicks[], segments[], captions[], markers[], scene, zoom }`
+- `Project { id, name, createdAt, updatedAt, asset, clicks[], segments[], captions[], titles[], markers[], scene, zoom }`
 - `Asset { file, width, height, duration, fps, hasAudio }`
 - `ClickEvent { id, t, x, y, button, enabled }` — `x/y` 为相对录制区域宽高的 0..1 归一化坐标
 - `Segment { id, start, end }` — 源时间轴区间（秒），成片时间 = 片段时长之和
 - `Caption { id, start, end, text, text2? }` — 成片时间轴上的双语字幕
+- `TitleLayer { id, text, subtext, start, end, x, y, size, color, bgColor, bgOpacity, bold, align, enter, exit, animDuration }` — 成片时间轴上的独立文字标题（旧工程缺省为空）
 - `Marker { id, t, label? }` — 成片时间轴上的标记
 - `Scene { ratio, bgName, bgFrom, bgTo, bgAngle, padding, radius, shadow, showClicks, captionSize, captionBg, captionBottom, captionColor }`
 - `ZoomStyle { enabled, mode, scale, dwell, easing }`
@@ -75,6 +76,7 @@
 3. 玻璃描边（1px 白色 10% 透明度）
 4. 点击涟漪（裁剪在圆角内）：0.72s 生命周期，内圈柔光 + 外环（`1-(1-p)^3` 展开）+ 中心星点
 5. 双语字幕（成片时间）：主行加粗 + 副行 0.68 字号，进入 / 退出 0.18s 淡入淡出与 1.2% 高度上浮，底框浓度、底距、颜色、超宽自动缩字号
+6. 独立标题图层（成片时间，叠在字幕之后）：位置 `(x%, y%)` 为标题框中心；`fs = max(10, H·size/100)` 超宽按 `0.86W` 等比缩小，行高 `1.18fs`、副行 `0.46fs` 与 `1.35` 行高，内边距 `(0.62fs, 0.34fs)`，圆角 `min(0.34·boxH, 0.42fs)`；入场 `easeOutCubic`（淡入线性 / 上浮 +0.55em / 缩放 0.86→1），出场剩余比例做 `easeInCubic`（淡出 / 上浮 −0.35em / 缩放 1→0.86），与桌面 `titles.ts` / Rust `title_anim_state` 公式一致
 
 预览与导出使用同一个类：预览用约 480px 宽的小位图、按需抽帧；导出按目标分辨率逐帧合成。
 
@@ -99,15 +101,15 @@
 - **字幕条绘制**：未选中为 62% 透明度琥珀条；选中为星幕蓝底 + 内嵌琥珀条 + 按宽度裁剪的深色正文预览（`clipPath` + `nativeCanvas.drawText`）+ 两端 5dp 宽白色手柄（带蓝色描边与中线，高 `CAP_H + 8dp`，略超出轨道方便抓取）。
 - **取色与预设**：`ColorPickerDialog`（`ui/ColorPicker.kt`）用 Compose Canvas 画 HSV 方块与色相条，`awaitEachGesture` 支持点按 + 拖动；`#RRGGBB` 输入由 `ColorMath.normalizeHex/hexToHsv/hsvToHex`（`core/ColorMath.kt`，纯 Kotlin）驱动。「画布」面板的「＋ 存为预设」把当前 `Scene` 经 `TextInputDialog` 命名后写入 `UserPresets`（`filesDir/user_scene_presets.json`，上限 12 套，重名自动加序号），与内置预设共用 `PresetTile`，右上角小 × 删除。
 - 胶片缩略图（`ui/Filmstrip.kt`）：`rememberFilmstrip` 按源时长均匀抽取 56 帧（`getScaledFrameAtTime` 优先，失败回退 `getFrameAtTime`），逐帧发布到 `SnapshotStateList`，时间线先出占位色块再逐步点亮；主轨按源时间桶裁剪绘制。`rememberVideoCover` 取首帧用于首页工程卡片。
-- 底部工具面板（`ui/EditorTabs.kt`）：`EditSheetContent`（分割 / 删除 / 标记 / 聚焦点列表）、`MotionSheetContent`（自动运镜、风格、三档节奏、缓动、倍率、停留、手动聚焦、本片运镜）、`CaptionSheetContent`（字幕列表、对齐播放头、SRT、字幕样式 + 字幕取色）、`SceneSheetContent`（5 画幅、6 内置预设 + 我的预设、6 背景 + 自定义渐变与起止色取色器、布局滑杆、涟漪）。
+- 底部工具面板（`ui/EditorTabs.kt`）：`EditSheetContent`（分割 / 删除 / 标记 / 聚焦点列表）、`MotionSheetContent`（自动运镜、风格、三档节奏、缓动、倍率、停留、手动聚焦、本片运镜）、`CaptionSheetContent`（字幕列表、对齐播放头、SRT、字幕样式 + 字幕取色）、`TitleSheetContent`（标题预设、主副标题、九宫格定位、样式颜色、入出场动画）、`SceneSheetContent`（5 画幅、6 内置预设 + 我的预设、6 背景 + 自定义渐变与起止色取色器、布局滑杆、涟漪）。
 - 全屏预览：`EditorScreen` 内全屏覆盖层，轻点切换播放、双击或按钮退出；「在预览上点选聚焦点」模式把点击坐标经 `visibleRect` 反算成源画面归一化坐标，调用 `addZoomPointAtPlayhead(x, y)`。
 - 播放：`LaunchedEffect(playing)` 用 `withFrameNanos` 累加真实帧间隔推进 `t`，到末尾自动暂停。
 
 ## 编辑状态（`editor/EditorState.kt`）
 
-- `project`（`mutableStateOf`）、`t`、`playing`、`selectedSegmentId`、`selectedCaptionId`、`saved`、`historyVersion`。
+- `project`（`mutableStateOf`）、`t`、`playing`、`selectedSegmentId`、`selectedCaptionId`、`selectedTitleId`、`saved`、`historyVersion`。
 - `mutate {}`：入 undo 栈（上限 60）、清空 redo、暂停播放、写回 project、裁剪 `t`、标记未保存。
-- 操作：`splitAtPlayhead`（两侧至少 0.12s）、`deleteSelectedSegment`（至少保留 1 段）、`trimSelected("left"|"right")`（至少 0.2s）、`addCaptionAtPlayhead`（默认 2.4s）、`updateCaption / deleteCaption / replaceCaptions`、`addMarker / deleteMarker`、`toggleClick / deleteClick`、`addZoomPointAtPlayhead(x, y)`（手动聚焦点）、`deleteZoomSession`（整次删除合并后的运镜）、`updateScene / applyPreset / updateZoom`、`rename`、`jumpTo / jumpToSource`。
+- 操作：`splitAtPlayhead`（两侧至少 0.12s）、`deleteSelectedSegment`（至少保留 1 段）、`trimSelected("left"|"right")`（至少 0.2s）、`addCaptionAtPlayhead`（默认 2.4s）、`updateCaption / deleteCaption / replaceCaptions`、`addTitleAtPlayhead / selectTitle / updateTitle / deleteTitle`、`addMarker / deleteMarker`、`toggleClick / deleteClick`、`addZoomPointAtPlayhead(x, y)`（手动聚焦点）、`deleteZoomSession`（整次删除合并后的运镜）、`updateScene / applyPreset / updateZoom`、`rename`、`jumpTo / jumpToSource`。
 - 拖动修剪用 `beginGestureEdit()` → `gestureEdit {}`（不压撤销栈的实时修改）→ `endGestureEdit()`（整段拖动只记一步撤销，工程没变时不入栈）；双指缩放或手势被打断时 `cancelGestureEdit()` 回滚。片段手柄与字幕条共用同一套手势事务。
 - `undo()/redo()` 后会调用 `sanitizeSelection()`：选中片段已不存在则回退到第一段，选中字幕已不存在则清空；`addCaptionAtPlayhead()` 的默认 2.4s 不会越过成片结尾（最短保底 0.2s）。
 - 自动保存：`LaunchedEffect(state.project)` 550ms 防抖，保存后若工程未再变则 `markSaved()`。

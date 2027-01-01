@@ -155,6 +155,30 @@ data class LibraryItem(
     val modifiedAt: Long = 0,
 )
 
+/** 独立文字标题图层：叠在画面与字幕之上，时间、位置、样式与动画均可调。 */
+@Serializable
+data class TitleLayer(
+    val id: String,
+    val text: String = "",
+    val subtext: String = "",
+    val start: Double = 0.0,
+    val end: Double = 0.0,
+    /** 标题中心在画布中的位置（0–100，占画布宽 / 高百分比）。 */
+    val x: Double = 50.0,
+    val y: Double = 40.0,
+    /** 主标题字号（占画布高度百分比）。 */
+    val size: Double = 6.0,
+    val color: String = "#FFFFFF",
+    val bgColor: String = "#0B1220",
+    val bgOpacity: Double = 0.0,
+    val bold: Boolean = true,
+    val align: String = "center",
+    val enter: String = "rise",
+    val exit: String = "fade",
+    /** 入场 / 出场动画时长（秒）。 */
+    val animDuration: Double = 0.45,
+)
+
 @Serializable
 data class Project(
     val id: String,
@@ -165,6 +189,7 @@ data class Project(
     val clicks: List<ClickEvent> = emptyList(),
     val segments: List<Segment> = emptyList(),
     val captions: List<Caption> = emptyList(),
+    val titles: List<TitleLayer> = emptyList(),
     val markers: List<Marker> = emptyList(),
     val scene: Scene = Scene(),
     val zoom: ZoomStyle = ZoomStyle(),

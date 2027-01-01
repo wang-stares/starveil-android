@@ -544,6 +544,7 @@ private fun EditorToolBar(onPick: (String) -> Unit) {
         "运镜" to GlyphKind.Sparkle,
         "调色" to GlyphKind.Palette,
         "字幕" to GlyphKind.Caption,
+        "标题" to GlyphKind.Type,
         "画布" to GlyphKind.Frame,
     )
     Row(
@@ -586,6 +587,7 @@ private fun EditorToolSheet(
         "运镜" -> Triple(GlyphKind.Sparkle, "运镜", "自动推近 · 节奏 · 手动聚焦")
         "调色" -> Triple(GlyphKind.Palette, "调色", "滤镜预设 · 亮度 · 对比度 · 饱和度 · 色相")
         "字幕" -> Triple(GlyphKind.Caption, "字幕", "双语字幕 · SRT · 样式")
+        "标题" -> Triple(GlyphKind.Type, "标题", "独立文字图层 · 预设 · 位置 · 入出场动画")
         else -> Triple(GlyphKind.Frame, "画布", "比例 · 场景预设 · 背景 · 留白")
     }
     val shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
@@ -620,6 +622,7 @@ private fun EditorToolSheet(
                 "运镜" -> MotionSheetContent(state, focusMode, onToggleFocus, toast)
                 "调色" -> ColorSheetContent(state, toast)
                 "字幕" -> CaptionSheetContent(state, onImportSrt, onExportSrt, toast)
+                "标题" -> TitleSheetContent(state, toast)
                 else -> SceneSheetContent(state, toast)
             }
         }
