@@ -59,7 +59,7 @@ class AnnouncementsTest {
         val file = candidates.firstOrNull { it.isFile }
         assertNotNull("应在模块目录下找到内置 CHANGELOG.md", file)
         val releases = parseChangelog(file!!.readText())
-        assertEquals("0.16.0", releases.first().version)
+        assertEquals("0.17.0", releases.first().version)
         assertTrue(releases.first().sections.isNotEmpty())
         releases.first().sections.flatMap { it.items }.forEach { item ->
             assertTrue("条目应以加粗短标题开头: $item", splitReleaseItem(item).first.isNotEmpty())

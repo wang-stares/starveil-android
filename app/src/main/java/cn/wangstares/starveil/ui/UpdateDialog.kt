@@ -53,10 +53,12 @@ import cn.wangstares.starveil.updater.UPDATE_REPO_URL
 import cn.wangstares.starveil.updater.UpdatePhase
 import cn.wangstares.starveil.updater.UpdateUiState
 import cn.wangstares.starveil.updater.cleanReleaseNotes
+import cn.wangstares.starveil.updater.findCdnSource
 import cn.wangstares.starveil.updater.formatBytes
 import cn.wangstares.starveil.updater.formatReleaseDate
 import cn.wangstares.starveil.updater.formatSpeed
 import cn.wangstares.starveil.updater.progressPercent
+import cn.wangstares.starveil.updater.updateBrowserFallbackUrl
 
 @Composable
 fun UpdateDialog(
@@ -107,7 +109,7 @@ fun UpdateDialog(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "自动识别新版本 · 断点续传 · 线路自动切换",
+                            "自动识别新版本 · 断点续传 · 多条镜像兜底",
                             color = StarColors.TextMuted,
                             fontSize = 11.5.sp,
                         )
@@ -184,11 +186,17 @@ fun UpdateDialog(
                             leading = { Glyph(GlyphKind.Download, tint = Color.White, size = 18.dp) },
                         )
                         Spacer(Modifier.height(4.dp))
+                        val hasCdn = info?.let { findCdnSource(it) } != null
                         TextButton(
-                            onClick = { openExternal(context, info?.releaseUrl ?: "$UPDATE_REPO_URL/releases") },
+                            onClick = { openExternal(context, updateBrowserFallbackUrl(info)) },
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                         ) {
-                            Text("下载不顺利？用浏览器打开发布页", color = StarColors.AccentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (hasCdn) "浏览器从 CDN 下载安装包" else "下载不顺利？用浏览器打开发布页",
+                                color = StarColors.AccentText,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         GhostButton("重新检查", onClick = onCheck, modifier = Modifier.fillMaxWidth())
                     }
@@ -277,15 +285,17 @@ private fun heroSubtitle(state: UpdateUiState, latest: String, available: Boolea
         state.phase == UpdatePhase.IDLE -> "点击「检查更新」识别最新版本，也可以开启自动更新。"
         state.phase == UpdatePhase.READY -> "新版本 v$latest 已下载并校验完成，点击下方按钮即可安装。"
         state.phase == UpdatePhase.ERROR ->
-            if (info?.available == true) "更新没有完成，点击下方按钮重试，或直接用浏览器打开发布页。"
-            else "检查更新没有完成，请检查网络后重试。"
+            if (info?.available == true) {
+                if (findCdnSource(info) != null) "更新没有完成，点击下方按钮重试，或直接用浏览器从 CDN 下载安装包。"
+                else "更新没有完成，点击下方按钮重试，或直接用浏览器打开发布页。"
+            } else "检查更新没有完成，请检查网络后重试。"
         available -> buildString {
             append("发现新版本 v$latest")
             formatReleaseDate(info?.publishedAt.orEmpty()).takeIf { it.isNotEmpty() }?.let { append(" · 发布于 $it") }
             val size = info?.asset?.size ?: 0L
             if (size > 0L) append(" · 安装包 ${formatBytes(size)}")
         }
-        else -> "星幕会自动在官方直连与加速线路间切换，断点续传完成更新。"
+        else -> "星幕会自动在官方直连、加速线路与 CDN 镜像间切换，断点续传完成更新。"
     }
 }
 
@@ -313,7 +323,7 @@ private fun AutoUpdateCard(
         ThinDivider()
         SwitchRow(
             title = "自动下载更新",
-            subtitle = "发现新版本后自动分块下载，断点续传、线路自动切换",
+            subtitle = "发现新版本后 8 路并行分块下载，断点续传、自动换线与 CDN 兜底",
             checked = autoDownload,
             onChange = onAutoDownload,
         )
@@ -369,14 +379,16 @@ private fun UpdateProgressCard(state: UpdateUiState, percent: Int) {
     val phase = state.phase
     val shape = RoundedCornerShape(16.dp)
     val sourceLabel = state.activeSourceId?.let { id -> state.info?.sources?.firstOrNull { it.id == id }?.label }
+    val note = state.progressNote?.takeIf { it.isNotBlank() }
     val title = when (phase) {
-        UpdatePhase.DOWNLOADING -> if (sourceLabel != null) "正在从 $sourceLabel 下载" else "正在连接下载线路…"
+        UpdatePhase.DOWNLOADING -> note ?: if (sourceLabel != null) "正在从 $sourceLabel 下载" else "正在连接下载线路…"
         else -> "正在校验安装包完整性…"
     }
     val total = state.total.takeIf { it > 0 } ?: (state.info?.asset?.size ?: 0L)
     val sub = when {
-        phase == UpdatePhase.DOWNLOADING && sourceLabel == null -> "线路失败会自动切换，已下载的部分不会丢"
-        phase == UpdatePhase.DOWNLOADING -> "${formatBytes(state.downloaded)} / ${formatBytes(total)} · ${formatSpeed(state.speedBps)} · 已开启断点续传"
+        phase == UpdatePhase.DOWNLOADING && note != null -> "已保留下载进度，网络恢复后自动继续"
+        phase == UpdatePhase.DOWNLOADING && sourceLabel == null -> "线路失败会自动换线与重试，已下载的部分不会丢"
+        phase == UpdatePhase.DOWNLOADING -> "${formatBytes(state.downloaded)} / ${formatBytes(total)} · ${formatSpeed(state.speedBps)} · 8 路并行 · 断点续传"
         else -> "正在核对文件大小与 SHA-256，请稍候"
     }
     Column(

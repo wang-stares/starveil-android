@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import java.util.Locale
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 const val UPDATE_API_URL = "https://api.github.com/repos/wang-stares/starveil-android/releases/latest"
@@ -14,15 +15,25 @@ const val UPDATE_RELEASE_DOWNLOAD_PREFIX =
     "https://github.com/wang-stares/starveil-android/releases/download/"
 const val UPDATE_REPO_URL = "https://github.com/wang-stares/starveil-android"
 const val UPDATE_CHUNK_BYTES = 1024 * 1024
+const val UPDATE_BLOCK_BYTES = 256 * 1024L
+const val UPDATE_PARALLEL_WORKERS = 8
+const val UPDATE_STALL_TIMEOUT_MS = 120_000L
+const val UPDATE_PROBE_BYTES = 128 * 1024L
+const val UPDATE_PROBE_MAX_MS = 4_500L
+const val MAX_UPDATE_SOURCES = 20
+const val MAX_UPDATE_AUTO_RETRIES = 10
+const val UPDATE_CDN_MIRROR_PREFIX = "https://aka.doubaocdn.com/s/"
 const val ANDROID_APK_ASSET_NAME = "starveil-android-debug.apk"
 const val UPDATE_RELEASES_LIST_URL = "https://api.github.com/repos/wang-stares/starveil-android/releases?per_page=20"
-const val UPDATE_CHANGELOG_URL = "https://raw.githubusercontent.com/wang-stares/starveil-android/main/CHANGELOG.md"
+const val UPDATE_CHANGELOG_URL =
+    "https://raw.githubusercontent.com/wang-stares/starveil-android/main/app/src/main/assets/CHANGELOG.md"
 const val UPDATE_ATOM_URL = "https://github.com/wang-stares/starveil-android/releases.atom"
 
 /** 检查更新接口的备用前缀：直连失败时通过加速线路读取同一份 GitHub Release JSON。 */
 val UPDATE_API_FALLBACK_PREFIXES: List<String> = listOf(
     "https://gh-proxy.com/",
     "https://gh-proxy.org/",
+    "https://cfgh.ikgy.top/",
 )
 
 fun updateApiUrls(): List<String> = listOf(UPDATE_API_URL) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_API_URL }
@@ -52,7 +63,13 @@ val UPDATE_MIRRORS: List<MirrorSpec> = listOf(
     MirrorSpec("github-direct", "GitHub 官方直连", ""),
     MirrorSpec("gh-proxy-com", "gh-proxy.com 加速", "https://gh-proxy.com/"),
     MirrorSpec("gh-proxy-org", "gh-proxy.org 加速", "https://gh-proxy.org/"),
-    MirrorSpec("ghproxy-net", "ghproxy.net 加速", "https://ghproxy.net/"),
+    MirrorSpec("kdns", "kdns.fr 加速", "https://xsadwsd.kdns.fr/"),
+    MirrorSpec("ednovas", "ednovas.xyz 加速", "https://github.ednovas.xyz/"),
+    MirrorSpec("geekertao", "geekertao.top 加速", "https://gh.geekertao.top/"),
+    MirrorSpec("acmsz", "acmsz.top 加速", "https://gh.acmsz.top/"),
+    MirrorSpec("ghm-078465", "078465.xyz 加速", "https://ghm.078465.xyz/"),
+    MirrorSpec("cfgh-ikgy", "cfgh.ikgy.top 加速", "https://cfgh.ikgy.top/"),
+    MirrorSpec("akaere", "akaere.online 加速", "https://cdn.akaere.online/"),
 )
 
 @Serializable
@@ -156,16 +173,133 @@ fun pickApkAsset(assets: List<GhAsset>): GhAsset? {
         ?: apks.firstOrNull()
 }
 
-fun buildSources(assetUrl: String): List<UpdateSource> {
+fun buildSources(assetUrl: String, notes: String = ""): List<UpdateSource> {
     val url = assetUrl.trim()
     require(url.startsWith("https://")) { "更新包下载地址不是 HTTPS" }
-    return UPDATE_MIRRORS.map { spec ->
+    val list = UPDATE_MIRRORS.map { spec ->
         UpdateSource(spec.id, spec.label, if (spec.prefix.isEmpty()) url else spec.prefix + url)
+    }.toMutableList()
+    // Release 正文末尾声明的星幕 CDN 直达镜像排在内置线路之后，按顺序全部加入并去重。
+    for (mirror in extractDeclaredCdnMirrors(notes)) {
+        if (list.size >= MAX_UPDATE_SOURCES) break
+        if (list.none { it.url == mirror.url }) list.add(mirror)
     }
+    return list
 }
+
+/** 校验 Release 隐藏标记里声明的星幕 CDN 镜像地址。 */
+fun isAllowedCdnMirrorUrl(url: String): Boolean {
+    if (!url.startsWith(UPDATE_CDN_MIRROR_PREFIX)) return false
+    val token = url.removePrefix(UPDATE_CDN_MIRROR_PREFIX)
+    return token.isNotEmpty() && token.length <= 64 &&
+        token.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
+}
+
+/** 从 Release 正文的隐藏注释中读出所有星幕 CDN 兜底镜像：`<!-- starveil-mirror: https://aka.doubaocdn.com/s/xxxx -->`。 */
+fun extractDeclaredCdnMirrors(notes: String): List<UpdateSource> {
+    if (!notes.contains("starveil-mirror")) return emptyList()
+    val marker = Regex("<!--\\s*starveil-mirror:\\s*(.+?)\\s*-->")
+    val out = ArrayList<UpdateSource>()
+    for (match in marker.findAll(notes)) {
+        val url = match.groupValues[1].trim()
+        if (!isAllowedCdnMirrorUrl(url)) continue
+        if (out.any { it.url == url }) continue
+        val seq = out.size + 1
+        val id = if (seq == 1) "starveil-cdn" else "starveil-cdn-$seq"
+        val label = if (seq == 1) "星幕 CDN 加速线路" else "星幕 CDN 加速线路 $seq"
+        out.add(UpdateSource(id, label, url))
+    }
+    return out
+}
+
+/** 找到当前更新信息里的星幕 CDN 镜像地址（若发布时声明了）。 */
+fun findCdnSource(info: ReleaseInfo?): UpdateSource? {
+    return info?.sources?.firstOrNull { it.id.startsWith("starveil-cdn") || it.url.startsWith(UPDATE_CDN_MIRROR_PREFIX) }
+}
+
+/** 浏览器下载兜底：优先直接打开 CDN 镜像里的安装包，没有 CDN 时打开发布页。 */
+fun updateBrowserFallbackUrl(info: ReleaseInfo?): String {
+    findCdnSource(info)?.let { return it.url }
+    val releaseUrl = info?.releaseUrl.orEmpty()
+    if (releaseUrl.startsWith("https://")) return releaseUrl
+    return "$UPDATE_REPO_URL/releases"
+}
+
+/** 自动重试的退避间隔：3 秒、6 秒、12 秒、24 秒，之后每 30 秒一次。 */
+fun updateRetryDelayMs(attempt: Int): Long {
+    val exp = (attempt - 1).coerceIn(0, 4)
+    return min(30_000L, 3_000L shl exp)
+}
+
+/** 单条线路失败的短冷却：0.5 秒起逐次翻倍，最多 8 秒。 */
+fun sourceCooldownMs(failures: Int): Long {
+    val shift = (failures - 1).coerceIn(0, 4)
+    return min(8_000L, 500L shl shift)
+}
+
+/** 单块所有线路都失败后的回合退避：250ms 起逐次翻倍，最多 2 秒。 */
+fun parallelRetryBackoffMs(round: Int): Long {
+    val shift = round.coerceIn(0, 4)
+    return min(2_000L, 250L shl shift)
+}
+
+fun parallelBlockCount(total: Long, blockBytes: Long = UPDATE_BLOCK_BYTES): Int {
+    if (total <= 0L || blockBytes <= 0L) return 0
+    return ((total + blockBytes - 1L) / blockBytes).toInt()
+}
+
+fun parallelBlockStart(index: Int, blockBytes: Long = UPDATE_BLOCK_BYTES): Long = index.toLong() * blockBytes
+
+fun parallelBlockEnd(index: Int, total: Long, blockBytes: Long = UPDATE_BLOCK_BYTES): Long =
+    min(total - 1L, (index + 1).toLong() * blockBytes - 1L)
+
+/** 旧版 `.part` 是连续追加写的：没有位图时只把已完整写好的整块算作完成，零头重新下载。 */
+fun legacyCompletedBlocks(partLen: Long, total: Long, blockBytes: Long = UPDATE_BLOCK_BYTES): BooleanArray {
+    val count = parallelBlockCount(total, blockBytes)
+    val done = BooleanArray(count)
+    if (total <= 0L || count == 0) return done
+    if (partLen >= total) {
+        done.fill(true)
+        return done
+    }
+    val full = (partLen.coerceAtLeast(0L).coerceAtMost(total) / blockBytes).toInt()
+    for (i in 0 until min(full, count)) done[i] = true
+    return done
+}
+
+/** 合并已有 `.part` 与 `.part.mask` 推算续传位图；不信任尺寸不匹配或损坏的位图。 */
+fun completedBlocksForResume(
+    partLen: Long,
+    total: Long,
+    maskBytes: ByteArray?,
+    blockBytes: Long = UPDATE_BLOCK_BYTES,
+): BooleanArray {
+    val count = parallelBlockCount(total, blockBytes)
+    if (count == 0) return BooleanArray(0)
+    if (maskBytes != null && maskBytes.size == count && partLen == total) {
+        return BooleanArray(count) { maskBytes[it].toInt() != 0 }
+    }
+    if (maskBytes == null && partLen < total) return legacyCompletedBlocks(partLen, total, blockBytes)
+    return BooleanArray(count)
+}
+
+fun completedBytesOf(completed: BooleanArray, total: Long, blockBytes: Long = UPDATE_BLOCK_BYTES): Long {
+    var sum = 0L
+    for (i in completed.indices) {
+        if (!completed[i]) continue
+        val start = parallelBlockStart(i, blockBytes)
+        val end = parallelBlockEnd(i, total, blockBytes)
+        if (end >= start) sum += end - start + 1L
+    }
+    return sum
+}
+
+fun maskBytesOf(completed: BooleanArray): ByteArray =
+    ByteArray(completed.size) { if (completed[it]) 1 else 0 }
 
 fun isAllowedSourceUrl(url: String): Boolean {
     if (!url.startsWith("https://")) return false
+    if (isAllowedCdnMirrorUrl(url)) return true
     if (url.startsWith(UPDATE_RELEASE_DOWNLOAD_PREFIX)) {
         val rest = url.removePrefix(UPDATE_RELEASE_DOWNLOAD_PREFIX)
         return rest.isNotEmpty() && !rest.contains("..")
@@ -217,7 +351,7 @@ fun releaseToInfo(release: GhRelease, currentVersion: String): ReleaseInfo {
     if (available && asset == null) {
         throw IllegalStateException("最新版本没有可用的安卓安装包")
     }
-    val sources = asset?.let { buildSources(it.url) }.orEmpty()
+    val sources = asset?.let { buildSources(it.url, release.body) }.orEmpty()
     val releaseUrl = release.htmlUrl.takeIf { it.startsWith("https://") } ?: "$UPDATE_REPO_URL/releases"
     return ReleaseInfo(
         currentVersion = normalizeVersion(currentVersion) ?: currentVersion,

@@ -242,7 +242,7 @@ private fun GeneralSettings(updates: UpdateManager, onOpenLibrary: () -> Unit) {
                     ThinDivider()
                     SwitchRow(
                         title = "发现新版本后自动下载",
-                        subtitle = "后台分块下载安装包，支持断点续传与线路自动切换。",
+                        subtitle = "后台 8 路并行分块下载安装包，支持断点续传、自动换线与 CDN 镜像兜底。",
                         checked = state.autoDownload,
                         onChange = { updates.setAutoDownload(it) },
                     )
@@ -298,7 +298,7 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
         }
         available -> {
             updateTitle = "发现新版本 v$latest"
-            updateSub = "点击查看更新内容和安装包。"
+            updateSub = state.error?.takeIf { it.isNotBlank() } ?: "点击查看更新内容和安装包。"
             updateAction = "查看更新"
         }
         phase == UpdatePhase.UP_TO_DATE -> {

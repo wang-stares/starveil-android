@@ -16,20 +16,31 @@ import cn.wangstares.starveil.updater.UPDATE_MIRRORS
 import cn.wangstares.starveil.updater.buildSources
 import cn.wangstares.starveil.updater.cleanReleaseNotes
 import cn.wangstares.starveil.updater.compareVersions
+import cn.wangstares.starveil.updater.completedBlocksForResume
+import cn.wangstares.starveil.updater.completedBytesOf
+import cn.wangstares.starveil.updater.extractDeclaredCdnMirrors
+import cn.wangstares.starveil.updater.findCdnSource
 import cn.wangstares.starveil.updater.formatBytes
 import cn.wangstares.starveil.updater.formatReleaseDate
 import cn.wangstares.starveil.updater.formatSpeed
 import cn.wangstares.starveil.updater.isAllowedSourceUrl
 import cn.wangstares.starveil.updater.isHtmlContentType
 import cn.wangstares.starveil.updater.isNewerVersion
+import cn.wangstares.starveil.updater.maskBytesOf
 import cn.wangstares.starveil.updater.normalizeVersion
 import cn.wangstares.starveil.updater.parseContentRange
 import cn.wangstares.starveil.updater.parseDigest
 import cn.wangstares.starveil.updater.parseReleaseJson
 import cn.wangstares.starveil.updater.parseSemVer
+import cn.wangstares.starveil.updater.parallelBlockCount
+import cn.wangstares.starveil.updater.parallelBlockEnd
+import cn.wangstares.starveil.updater.parallelBlockStart
 import cn.wangstares.starveil.updater.pickApkAsset
 import cn.wangstares.starveil.updater.progressPercent
+import cn.wangstares.starveil.updater.sourceCooldownMs
 import cn.wangstares.starveil.updater.updateApiUrls
+import cn.wangstares.starveil.updater.updateBrowserFallbackUrl
+import cn.wangstares.starveil.updater.updateRetryDelayMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -127,12 +138,14 @@ class UpdateLogicTest {
         assertTrue(isAllowedSourceUrl("https://github.com/wang-stares/starveil-android/releases/download/v0.5.0/starveil-android-debug.apk"))
         assertTrue(
             isAllowedSourceUrl(
-                "https://ghproxy.net/https://github.com/wang-stares/starveil-android/releases/download/v0.5.0/starveil-android-debug.apk"
+                "https://gh-proxy.org/https://github.com/wang-stares/starveil-android/releases/download/v0.5.0/starveil-android-debug.apk"
             )
         )
+        assertTrue(isAllowedSourceUrl("https://aka.doubaocdn.com/s/AbCd1234"))
         assertFalse(isAllowedSourceUrl("https://evil.example.com/app.apk"))
         assertFalse(isAllowedSourceUrl("http://github.com/wang-stares/starveil-android/releases/download/v0.5.0/a.apk"))
-        assertFalse(isAllowedSourceUrl("https://ghproxy.net/https://github.com/other/repo/releases/download/v1/a.apk"))
+        assertFalse(isAllowedSourceUrl("https://ghproxy.net/https://github.com/wang-stares/starveil-android/releases/download/v1/a.apk"))
+        assertFalse(isAllowedSourceUrl("https://aka.doubaocdn.com/s/../evil"))
     }
 
     @Test
@@ -156,11 +169,14 @@ class UpdateLogicTest {
     @Test
     fun validatesFallbackApiAndMirrorSafety() {
         val urls = updateApiUrls()
-        assertEquals(3, urls.size)
+        assertEquals(4, urls.size)
         assertTrue(urls[0].startsWith("https://api.github.com/"))
         assertTrue(urls[1].startsWith("https://gh-proxy.com/https://api.github.com/"))
         assertTrue(urls[2].startsWith("https://gh-proxy.org/https://api.github.com/"))
+        assertTrue(urls[3].startsWith("https://cfgh.ikgy.top/https://api.github.com/"))
         assertTrue(UPDATE_MIRRORS.none { it.prefix.contains("ghproxy.cfd") })
+        assertTrue(UPDATE_MIRRORS.none { it.prefix.contains("ghproxy.net") })
+        assertEquals(10, UPDATE_MIRRORS.size)
         assertEquals(UPDATE_MIRRORS.size, buildSources("https://github.com/x/y.apk").size)
         assertFalse(isAllowedSourceUrl("https://ghproxy.cfd/https://github.com/wang-stares/starveil-android/releases/download/v0.11.0/starveil-android-debug.apk"))
     }
@@ -261,5 +277,64 @@ class UpdateLogicTest {
         assertTrue(logs.none { it.contains("@main") })
         val atoms = updateAtomUrls(123456L)
         assertTrue(atoms.all { it.contains("/releases.atom?t=123456") })
+    }
+
+    @Test
+    fun parsesDeclaredCdnMirrorsAndFallsBackToCdn() {
+        val notes = """
+            ## 更新
+            <!-- starveil-mirror: https://aka.doubaocdn.com/s/AbCd1234 -->
+            <!-- starveil-mirror:https://aka.doubaocdn.com/s/AbCd1234 -->
+            <!-- starveil-mirror: https://aka.doubaocdn.com/s/EfGh5678 -->
+            <!-- starveil-mirror: https://evil.example.com/s/x -->
+            <!-- starveil-mirror: https://aka.doubaocdn.com/s/bad/path -->
+        """.trimIndent()
+        val mirrors = extractDeclaredCdnMirrors(notes)
+        assertEquals(listOf("https://aka.doubaocdn.com/s/AbCd1234", "https://aka.doubaocdn.com/s/EfGh5678"), mirrors.map { it.url })
+        assertEquals(listOf("starveil-cdn", "starveil-cdn-2"), mirrors.map { it.id })
+        val info = parseReleaseJson(sample.replace("\"body\": \"", "\"body\": \"<!-- starveil-mirror: https://aka.doubaocdn.com/s/AbCd1234 -->\\n"), "0.4.3")
+        assertEquals("https://aka.doubaocdn.com/s/AbCd1234", info.sources.last().url)
+        assertEquals("starveil-cdn", info.sources.last().id)
+        assertNotNull(findCdnSource(info))
+        assertEquals("https://aka.doubaocdn.com/s/AbCd1234", updateBrowserFallbackUrl(info))
+        assertEquals("https://github.com/wang-stares/starveil-android/releases/tag/v0.5.0", updateBrowserFallbackUrl(parseReleaseJson(sample, "0.4.3")))
+    }
+
+    @Test
+    fun retryAndCooldownPoliciesMatchDesktop() {
+        assertEquals(3_000L, updateRetryDelayMs(1))
+        assertEquals(6_000L, updateRetryDelayMs(2))
+        assertEquals(12_000L, updateRetryDelayMs(3))
+        assertEquals(24_000L, updateRetryDelayMs(4))
+        assertEquals(30_000L, updateRetryDelayMs(5))
+        assertEquals(30_000L, updateRetryDelayMs(10))
+        assertTrue(sourceCooldownMs(1) < sourceCooldownMs(3))
+        assertTrue(sourceCooldownMs(3) <= 20_000L)
+    }
+
+    @Test
+    fun parallelBlockMaskTracksCompletedChunks() {
+        val total = 600_000L
+        assertEquals(3, parallelBlockCount(total))
+        assertEquals(0L, parallelBlockStart(0))
+        assertEquals(262_143L, parallelBlockEnd(0, total))
+        assertEquals(262_144L, parallelBlockStart(1))
+        assertEquals(total - 1L, parallelBlockEnd(2, total))
+
+        // 旧版顺序下载：只信任连续完成的块，避免把 .part 末尾空洞算成已完成。
+        val legacy = completedBlocksForResume(300_000L, total, null)
+        assertTrue(legacy[0])
+        assertFalse(legacy[1])
+        assertFalse(legacy[2])
+        assertEquals(262_144L, completedBytesOf(legacy, total))
+
+        // 新版位图：任意完成顺序都能精确续传。
+        val mask = BooleanArray(3).apply { this[0] = true; this[2] = true }
+        val resumed = completedBlocksForResume(total, total, maskBytesOf(mask))
+        assertTrue(resumed[0]); assertFalse(resumed[1]); assertTrue(resumed[2])
+        assertEquals(262_144L + (total - 2 * 262_144L), completedBytesOf(resumed, total))
+        // 位图长度不符视为损坏，整包重新下载而不是误信旧数据。
+        val badMask = completedBlocksForResume(total, total, ByteArray(2) { 1 })
+        assertEquals(0, badMask.count { it })
     }
 }
