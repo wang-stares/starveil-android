@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** 星幕自绘线性图标：1.8 线宽、圆角端点，与桌面端 lucide 图标风格保持一致。 */
-enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette, Settings, Type }
+enum class GlyphKind { Back, Play, Pause, Stop, Plus, Trash, Scissors, Caption, Marker, Undo, Redo, Export, Sparkle, Close, Check, Record, Music, Video, ChevronRight, Orbit, Folder, Fullscreen, Focus, ChevronDown, Frame, ExitFullscreen, Pencil, Download, Refresh, Palette, Settings, Type, Copy }
 
 @Composable
 fun Glyph(kind: GlyphKind, modifier: Modifier = Modifier, tint: Color = Color.White, size: Dp = 20.dp, filled: Boolean = false) {
@@ -236,6 +236,18 @@ private fun DrawScope.drawGlyph(kind: GlyphKind, tint: Color, filled: Boolean) {
             val head = Path().apply { moveTo(w * 0.72f, 0.14f); lineTo(w * 0.86f, 0.36f); lineTo(w * 0.62f, 0.38f) }
             drawPath(head, tint, style = stroke)
         }
+        GlyphKind.Copy -> {
+            drawRoundRect(tint, p(0.16f, 0.30f), Size(w * 0.50f, h * 0.54f), CornerRadius(w * 0.10f), style = stroke)
+            val back = Path().apply {
+                moveTo(w * 0.32f, h * 0.24f)
+                lineTo(w * 0.32f, h * 0.18f)
+                lineTo(w * 0.82f, h * 0.18f)
+                lineTo(w * 0.82f, h * 0.66f)
+                lineTo(w * 0.70f, h * 0.66f)
+            }
+            drawPath(back, tint, style = stroke)
+        }
+
     }
 }
 

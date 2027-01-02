@@ -17,6 +17,8 @@ data class ClickEvent(
     val y: Double,
     val button: String = "left",
     val enabled: Boolean = true,
+    /** 所属素材在工程 assets 中的下标（0 为第一段素材）。 */
+    val assetIndex: Int = 0,
 )
 
 @Serializable
@@ -56,6 +58,8 @@ data class Segment(
     val exit: ClipAnimation = ClipAnimation(),
     /** 切入本片段时的转场（与上一段重叠播放）。 */
     val transition: ClipTransition = ClipTransition(),
+    /** 本片段使用工程 assets 中的哪一段素材，默认第一段。 */
+    val assetIndex: Int = 0,
 )
 
 @Serializable
@@ -124,6 +128,8 @@ data class Asset(
     val duration: Double = 0.0,
     val fps: Double = 30.0,
     val hasAudio: Boolean = false,
+    /** 原始文件名，用于导入预览、素材列表与时间线提示。 */
+    val name: String = "",
 )
 
 @Serializable
@@ -185,7 +191,10 @@ data class Project(
     val name: String,
     val createdAt: String,
     val updatedAt: String,
+    /** 第一段素材，保留给旧工程与旧版本兼容；完整素材列表见 assets。 */
     val asset: Asset,
+    /** 同一工程可追加多段视频素材，按时间线顺序排列；为空时等价于 [asset]。 */
+    val assets: List<Asset> = emptyList(),
     val clicks: List<ClickEvent> = emptyList(),
     val segments: List<Segment> = emptyList(),
     val captions: List<Caption> = emptyList(),

@@ -14,8 +14,9 @@
                               │
 ┌─────────────────────────── 剪辑 ───────────────────────────┐
 │ EditorState（project / t / playing / 撤销重做栈）
-│   ├─ PreviewFrame：PreviewEngine → FrameRenderer(小尺寸) → ImageBitmap（同源时间复用上一帧）
-│   ├─ EditorTimeline：居中播放头胶片时间线（缩略图 / 可拖拽字幕轨 / 运镜事件轨）
+│   ├─ PreviewFrame：PreviewEngine（按素材懒加载 retriever、480px 预览帧）→ FrameRenderer → ImageBitmap
+│   ├─ OriginalAudioPlayer：当前片段原声试听，跟随播放头 / 倍速 / 音量并周期性校正漂移
+│   ├─ EditorTimeline：居中播放头时间线（多素材缩略图 + 原声波形 / 可拖拽字幕轨 / 标题轨 / 运镜事件轨）
 │   ├─ EditorToolSheet：剪辑 / 音乐 / 运镜 / 调色 / 字幕 / 标题 / 画布 七个底部弹出面板
 │   ├─ ColorPickerDialog / TextInputDialog：HSV 取色器、预设命名与工程重命名
 │   ├─ UserPresets：filesDir/user_scene_presets.json（我的场景预设）
@@ -34,10 +35,10 @@
 
 与 Windows 端 `project.json` 相同的 camelCase 结构，`StarJson`（`encodeDefaults = true, ignoreUnknownKeys = true`）：
 
-- `Project { id, name, createdAt, updatedAt, asset, clicks[], segments[], captions[], titles[], markers[], scene, zoom }`
-- `Asset { file, width, height, duration, fps, hasAudio }`
-- `ClickEvent { id, t, x, y, button, enabled }` — `x/y` 为相对录制区域宽高的 0..1 归一化坐标
-- `Segment { id, start, end }` — 源时间轴区间（秒），成片时间 = 片段时长之和
+- `Project { id, name, createdAt, updatedAt, asset, assets[], clicks[], segments[], captions[], titles[], markers[], scene, zoom, audioMute, originalVolume, music? }`
+- `Asset { file, width, height, duration, fps, hasAudio, name }` — `assets` 为空时等价于 `[asset]`（旧工程兼容）
+- `ClickEvent { id, t, x, y, button, enabled, assetIndex }` — `x/y` 为相对所属素材宽高的 0..1 归一化坐标
+- `Segment { id, start, end, speed, crop, rotation, enter, exit, transition, assetIndex }` — 源时间轴区间（秒）+ 所属素材下标
 - `Caption { id, start, end, text, text2? }` — 成片时间轴上的双语字幕
 - `TitleLayer { id, text, subtext, start, end, x, y, size, color, bgColor, bgOpacity, bold, align, enter, exit, animDuration }` — 成片时间轴上的独立文字标题（旧工程缺省为空）
 - `Marker { id, t, label? }` — 成片时间轴上的标记
@@ -94,9 +95,10 @@
 
 ## 预览（`ui/PreviewView.kt`、`ui/TimelineView.kt`）
 
-- `PreviewEngine`：持有一个 `MediaMetadataRetriever`（`runCatching` 保护，素材损坏时只画背景与字幕）、按 `(project, 宽, 高)` 缓存 `FrameRenderer` 与输出位图；`timelineToSource` 把成片时间映射到源时间，取最近帧（失败回退关键帧 / 上一帧）交给 `FrameRenderer`。同一源时间（±1ms）直接复用上一帧，暂停下拖滑杆、改字幕不再反复向系统要帧；只有输出尺寸变化才丢弃源帧。**改场景 / 改字幕不会重置 `lastVideoFrame`。**
-- `PreviewFrame`：以 72ms 间隔轮询最新的 `(project, t)`，有变化才在 `Dispatchers.Default` 上重新合成，避免播放时排队堆积。
-- `EditorTimeline`（`ui/TimelineView.kt`）：剪映式时间线，播放头固定在正中，轨道以 `x = 中心 + (tt - t) × pps` 绘制。单指拖动 = 搓动播放头，双指捏合 = 调整 `pps`（14–280 dp/s）；轻点主轨选中片段并跳转，轻点字幕条选中字幕并打开字幕面板，轻点事件轨圆点跳到对应运镜；选中片段两端绘制白色手柄，`beginGestureEdit / gestureEdit / endGestureEdit` 连续修剪片头 / 片尾并合并成一步撤销。
+- `PreviewEngine`：`ui/PreviewView.kt` 按 `asset.file` 懒建各自的 `MediaMetadataRetriever` 与两路帧缓存（转场 prev/next 各一路），按 `(project, 宽, 高)` 缓存 `FrameRenderer` 与输出位图；`timelineHits` 把成片时间映射到源时间，优先 `getScaledFrameAtTime` 抽取长边不超过 480px 的小帧，失败回退 `getFrameAtTime`。同一素材同一源时间（±1ms）直接复用上一帧；只有输出尺寸变化才丢弃源帧。
+- `PreviewFrame`：以约 33ms 间隔轮询最新的 `(project, t)`，有变化才在 `Dispatchers.Default` 上重新合成，避免播放时排队堆积。
+- `OriginalAudioPlayer`：`ui/OriginalAudioPlayer.kt` 用 `MediaPlayer` 播放当前活动片段素材的原声，支持音量 / 倍速，450ms 校正一次漂移（偏差 > 550ms 才 seek）；静音、无音轨或切换素材时重新绑定或释放。
+- `EditorTimeline`（`ui/TimelineView.kt`）：剪映式时间线，播放头固定在正中，轨道以 `x = 中心 + (tt - t) × pps` 绘制。单指拖动 = 搓动播放头，双指捏合 = 调整 `pps`（14–280 dp/s）；主轨按片段所属素材显示各自的胶片条与可开关原声波形（`rememberWaveforms` / `WaveformExtractor`，按素材分桶缓存 `waveforms/asset-<index>.json`）；下方为字幕轨、独立标题轨与事件轨。轻点主轨选中片段并跳转，轻点字幕 / 标题条选中并打开对应面板；选中片段、字幕、标题均可拖两端手柄或整体平移，开启吸附时吸附播放头、首尾及其他边界（`core/Snap.kt`）；动态缩略图按 `asset.file` 复用。
 - **字幕条手势**：按下时先命中已选中字幕的左右手柄（±20dp，取靠近的一侧），否则命中字幕本体进入「平移」模式；移动超过 6dp 开始用 `gestureEdit` 实时改 `start/end`（最短 0.2s，整体平移保持时长并夹在 `0..duration` 内），距播放头 8dp 以内自动吸附；拖动时 `selectedCaptionId` 跟随目标字幕，顶部 `Pill` 显示 `字幕 mm:ss.d → mm:ss.d` / `字幕起点` / `字幕终点`，并触发 `HapticFeedbackType.TextHandleMove`；松手 `endGestureEdit()` 合并为一步撤销，未移动则交给轻点逻辑打开字幕面板。片尾手柄同样会吸附到播放头对应的成片时间。
 - **字幕条绘制**：未选中为 62% 透明度琥珀条；选中为星幕蓝底 + 内嵌琥珀条 + 按宽度裁剪的深色正文预览（`clipPath` + `nativeCanvas.drawText`）+ 两端 5dp 宽白色手柄（带蓝色描边与中线，高 `CAP_H + 8dp`，略超出轨道方便抓取）。
 - **取色与预设**：`ColorPickerDialog`（`ui/ColorPicker.kt`）用 Compose Canvas 画 HSV 方块与色相条，`awaitEachGesture` 支持点按 + 拖动；`#RRGGBB` 输入由 `ColorMath.normalizeHex/hexToHsv/hsvToHex`（`core/ColorMath.kt`，纯 Kotlin）驱动。「画布」面板的「＋ 存为预设」把当前 `Scene` 经 `TextInputDialog` 命名后写入 `UserPresets`（`filesDir/user_scene_presets.json`，上限 12 套，重名自动加序号），与内置预设共用 `PresetTile`，右上角小 × 删除。

@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,30 +25,43 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.wangstares.starveil.core.TRANSITIONS
+import cn.wangstares.starveil.core.WaveformExtractor
+import cn.wangstares.starveil.core.assetAt
+import cn.wangstares.starveil.core.assetDuration
 import cn.wangstares.starveil.core.buildTimelineLayout
 import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.core.clipSpeed
-import cn.wangstares.starveil.core.defaultTransition
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.sanitizeCrop
+import cn.wangstares.starveil.core.SnapExclude
+import cn.wangstares.starveil.core.snapCandidates
+import cn.wangstares.starveil.core.snapMoveStart
+import cn.wangstares.starveil.core.snapTime
 import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.editor.EditorState
 import cn.wangstares.starveil.editor.sourceToTimeline
+import cn.wangstares.starveil.model.Asset
 import cn.wangstares.starveil.model.Caption
+import cn.wangstares.starveil.model.TitleLayer
 import cn.wangstares.starveil.ui.components.Pill
 import cn.wangstares.starveil.ui.theme.StarColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -58,41 +73,55 @@ import kotlin.math.roundToInt
 private val RULER_H = 22.dp
 private val MAIN_H = 58.dp
 private val CAP_H = 16.dp
+private val TITLE_H = 16.dp
 private val EVENT_H = 14.dp
 private val TRACK_GAP = 5.dp
-private val TIMELINE_H = 122.dp
+private val TIMELINE_H = 142.dp
+private val TITLE_BAR_COLOR = Color(0xFF1F7A6B)
 
 /**
- * 剪映式时间线：播放头固定在正中，轨道从手指下面滑过——
- *  · 单指左右拖 = 搓动播放头（拖动时间线）
- *  · 双指捏合 = 缩放时间刻度
- *  · 轻点片段 = 选中并跳到该处；轻点字幕条 = 选中并打开字幕面板
- *  · 选中片段后，左右白色手柄可直接拖动修剪片头 / 片尾
- *  · 字幕条：直接按住拖动改出现时间；选中后拖两端白色手柄改起止时长；靠近播放头自动吸附
- *  · 轻点事件轨的圆点 = 跳到对应的运镜
+ * 剪映式时间线（与桌面端 v0.21.0 对齐）：
+ *  · 单指左右拖 = 搓动播放头；双指捏合 = 缩放时间刻度
+ *  · 轻点片段 = 选中并跳到该处；左右手柄拖动修剪片头 / 片尾，可吸附播放头与边界
+ *  · 多素材时每段胶片条与波形都按 segment.assetIndex 取各自素材
+ *  · 字幕 / 标题条可拖动平移与两端改时长；标题轨点击进入标题面板
+ *  · 事件轨显示每段素材的运镜区间、聚焦点与标记
  */
 @Composable
 fun EditorTimeline(
     state: EditorState,
-    videoPath: String,
-    assetAspect: Float,
+    projectDir: File,
+    showWaveform: Boolean,
+    snapEnabled: Boolean,
     pps: Float,
     onPpsChange: (Float) -> Unit,
     onEditCaption: () -> Unit,
+    onEditTitle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val project = state.project
-    val assetDuration = project.asset.duration
-    val frames = rememberFilmstrip(videoPath, assetDuration, 56)
+    val assets = projectAssets(project)
+    val filmstrips = rememberFilmstrips(projectDir, assets, 56)
+    val waveforms = rememberWaveforms(projectDir, assets, showWaveform)
     val ppsNow by rememberUpdatedState(pps)
     val ppsCb by rememberUpdatedState(onPpsChange)
     val editCb by rememberUpdatedState(onEditCaption)
+    val editTitleCb by rememberUpdatedState(onEditTitle)
+    val snapNow by rememberUpdatedState(snapEnabled)
+    val waveformNow by rememberUpdatedState(showWaveform)
     val haptics = LocalHapticFeedback.current
     var hint by remember { mutableStateOf<String?>(null) }
     val bmpPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val capPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF3B2A05.toInt()
+            textSize = 24f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        }
+    }
+    val titlePaintText = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
             textSize = 24f
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         }
@@ -121,7 +150,10 @@ fun EditorTimeline(
                         val capTop = mainBottom + TRACK_GAP.toPx()
                         val capHpx = CAP_H.toPx()
                         val capBottom = capTop + capHpx
-                        val evTop = capBottom + TRACK_GAP.toPx()
+                        val titleTop = capBottom + TRACK_GAP.toPx()
+                        val titleHpx = TITLE_H.toPx()
+                        val titleBottom = titleTop + titleHpx
+                        val evTop = titleBottom + TRACK_GAP.toPx()
                         val evBottom = evTop + EVENT_H.toPx()
                         val slop = 6.dp.toPx()
                         val handlePx = 22.dp.toPx()
@@ -129,14 +161,17 @@ fun EditorTimeline(
                         val p0 = state.project
                         val pps0 = ppsNow
                         val t0 = state.t
+                        val snapOn = snapNow
+                        val snapTol = 8.dp.toPx() / pps0
 
                         // 命中测试：是否抓住了选中片段的左 / 右手柄
                         var mode = 0
                         val selId = state.selectedSegmentId
                         val selIdx = p0.segments.indexOfFirst { it.id == selId }
                         val selSeg = p0.segments.getOrNull(selIdx)
+                        val baseLayout = buildTimelineLayout(p0.segments)
                         if (selSeg != null && down.position.y in mainTop..mainBottom) {
-                            val selSpan = buildTimelineLayout(p0.segments).spans.getOrNull(selIdx)
+                            val selSpan = baseLayout.spans.getOrNull(selIdx)
                             if (selSpan != null) {
                                 val sx0 = cx + ((selSpan.start - t0) * pps0).toFloat()
                                 val sx1 = cx + ((selSpan.end - t0) * pps0).toFloat()
@@ -151,8 +186,9 @@ fun EditorTimeline(
                         var capTarget: Caption? = null
                         var capBaseStart = 0.0
                         var capBaseEnd = 0.0
-                        val capZoneTop = capTop - 5.dp.toPx()
-                        val capZoneBottom = capBottom + 5.dp.toPx()
+                        var capSnapCands: List<Double> = emptyList()
+                        val capZoneTop = capTop - 4.dp.toPx()
+                        val capZoneBottom = capBottom + 4.dp.toPx()
                         if (mode == 0 && down.position.y in capZoneTop..capZoneBottom) {
                             val ttDown = t0 + (down.position.x - cx).toDouble() / pps0
                             val selCap = p0.captions.firstOrNull { it.id == state.selectedCaptionId }
@@ -175,10 +211,51 @@ fun EditorTimeline(
                             if (capTarget != null) {
                                 capBaseStart = capTarget!!.start
                                 capBaseEnd = capTarget!!.end
+                                capSnapCands = snapCandidates(p0, t0, SnapExclude("caption", capTarget!!.id))
                                 state.beginGestureEdit()
                                 runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                             }
                         }
+
+                        // 命中测试：标题图层（与字幕相同的平移与两端手柄）
+                        var titleMode = 0
+                        var titleTarget: TitleLayer? = null
+                        var titleBaseStart = 0.0
+                        var titleBaseEnd = 0.0
+                        var titleSnapCands: List<Double> = emptyList()
+                        val titleZoneTop = titleTop - 4.dp.toPx()
+                        val titleZoneBottom = titleBottom + 4.dp.toPx()
+                        if (mode == 0 && capMode == 0 && down.position.y in titleZoneTop..titleZoneBottom) {
+                            val ttDown = t0 + (down.position.x - cx).toDouble() / pps0
+                            val selTitle = p0.titles.firstOrNull { it.id == state.selectedTitleId }
+                            if (selTitle != null) {
+                                val sx0 = cx + ((selTitle.start - t0) * pps0).toFloat()
+                                val sx1 = cx + ((selTitle.end - t0) * pps0).toFloat()
+                                val edgePx = 20.dp.toPx()
+                                if (abs(down.position.x - sx0) <= edgePx && down.position.x <= (sx0 + sx1) / 2f) {
+                                    titleMode = 2; titleTarget = selTitle
+                                } else if (abs(down.position.x - sx1) <= edgePx) {
+                                    titleMode = 3; titleTarget = selTitle
+                                }
+                            }
+                            if (titleMode == 0) {
+                                val hitTitle = p0.titles.lastOrNull { ttDown >= it.start && ttDown <= it.end }
+                                if (hitTitle != null) {
+                                    titleMode = 1; titleTarget = hitTitle
+                                }
+                            }
+                            if (titleTarget != null) {
+                                titleBaseStart = titleTarget!!.start
+                                titleBaseEnd = titleTarget!!.end
+                                titleSnapCands = snapCandidates(p0, t0, SnapExclude("title", titleTarget!!.id))
+                                state.beginGestureEdit()
+                                runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                            }
+                        }
+
+                        val segSnapCands = if (snapOn && selSeg != null) {
+                            snapCandidates(p0, t0, SnapExclude("segment", selSeg.id))
+                        } else emptyList()
 
                         var totalDx = 0f
                         var moved = false
@@ -203,6 +280,12 @@ fun EditorTimeline(
                                     capTarget = null
                                     hint = null
                                 }
+                                if (titleMode != 0) {
+                                    state.cancelGestureEdit()
+                                    titleMode = 0
+                                    titleTarget = null
+                                    hint = null
+                                }
                                 val a = pressed[0].position
                                 val b = pressed[1].position
                                 val d = hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat()
@@ -219,17 +302,25 @@ fun EditorTimeline(
                             val dx = ch.position.x - ch.previousPosition.x
                             if (!moved && hypot((ch.position.x - down.position.x).toDouble(), (ch.position.y - down.position.y).toDouble()) > slop) {
                                 moved = true
-                                if (mode == 1 || mode == 2 || capMode != 0) {
+                                if (mode != 0 || capMode != 0 || titleMode != 0) {
                                     runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                                 }
                             }
-                            when (mode) {
-                                1 -> {
+                            when {
+                                mode == 1 -> {
                                     totalDx += dx
                                     if (selSeg != null) {
                                         val speed = clipSpeed(selSeg)
                                         val deltaOut = (totalDx / ppsNow).toDouble()
-                                        val ns = (selSeg.start + deltaOut * speed).coerceIn(0.0, selSeg.end - 0.25)
+                                        var ns = (selSeg.start + deltaOut * speed).coerceIn(0.0, selSeg.end - 0.25)
+                                        val spanNow = buildTimelineLayout(state.project.segments).spans.getOrNull(selIdx)
+                                        if (snapOn && spanNow != null) {
+                                            val tlStart = spanNow.start + (ns - selSeg.start) / speed
+                                            val snapped = snapTime(tlStart, segSnapCands, (8.dp.toPx() / ppsNow).toDouble())
+                                            if (snapped != tlStart) {
+                                                ns = (selSeg.start + (snapped - spanNow.start) * speed).coerceIn(0.0, selSeg.end - 0.25)
+                                            }
+                                        }
                                         state.gestureEdit { p ->
                                             p.copy(segments = p.segments.map { if (it.id == selSeg.id) it.copy(start = ns) else it })
                                         }
@@ -237,20 +328,19 @@ fun EditorTimeline(
                                     }
                                     ch.consume()
                                 }
-                                2 -> {
+                                mode == 2 -> {
                                     totalDx += dx
                                     if (selSeg != null) {
                                         val speed = clipSpeed(selSeg)
                                         val deltaOut = (totalDx / ppsNow).toDouble()
-                                        val maxEnd = max(selSeg.start + 0.25, state.project.asset.duration)
+                                        val maxEnd = max(selSeg.start + 0.25, assetDuration(p0, selSeg.assetIndex))
                                         var ne = (selSeg.end + deltaOut * speed).coerceIn(selSeg.start + 0.25, maxEnd)
-                                        // 片尾靠近播放头时间时吸附（按倍速换算回源时间）
-                                        val snapTol = 8.dp.toPx() / ppsNow
                                         val spanNow = buildTimelineLayout(state.project.segments).spans.getOrNull(selIdx)
-                                        if (spanNow != null) {
+                                        if (snapOn && spanNow != null) {
                                             val segTlEnd = spanNow.start + (ne - selSeg.start) / speed
-                                            if (abs(segTlEnd - state.t) <= snapTol) {
-                                                ne = (ne + (state.t - segTlEnd) * speed).coerceIn(selSeg.start + 0.25, maxEnd)
+                                            val snapped = snapTime(segTlEnd, segSnapCands, (8.dp.toPx() / ppsNow).toDouble())
+                                            if (snapped != segTlEnd) {
+                                                ne = (selSeg.start + (snapped - spanNow.start) * speed).coerceIn(selSeg.start + 0.25, maxEnd)
                                             }
                                         }
                                         state.gestureEdit { p ->
@@ -260,50 +350,97 @@ fun EditorTimeline(
                                     }
                                     ch.consume()
                                 }
-                                else -> {
-                                    if (capMode != 0 && capTarget != null) {
-                                        if (moved) {
-                                            totalDx += dx
-                                            state.playing = false
-                                            val target = capTarget!!
-                                            val delta = (totalDx / ppsNow).toDouble()
-                                            val dur = state.duration
-                                            val snapTol = 8.dp.toPx() / ppsNow
-                                            val playT = state.t
-                                            when (capMode) {
-                                                1 -> {
-                                                    val len = capBaseEnd - capBaseStart
-                                                    val maxStart = max(0.0, dur - len)
-                                                    var ns = (capBaseStart + delta).coerceIn(0.0, maxStart)
-                                                    if (abs(ns - playT) <= snapTol) ns = playT.coerceIn(0.0, maxStart)
-                                                    else if (abs(ns + len - playT) <= snapTol) ns = (playT - len).coerceIn(0.0, maxStart)
-                                                    val ne = ns + len
-                                                    state.gestureEdit { p ->
-                                                        p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(start = ns, end = ne) else it })
-                                                    }
-                                                    if (state.selectedCaptionId != target.id) state.selectedCaptionId = target.id
-                                                    hint = "字幕 ${timeShort(ns)} → ${timeShort(ne)}"
+                                capMode != 0 && capTarget != null -> {
+                                    if (moved) {
+                                        totalDx += dx
+                                        state.playing = false
+                                        val target = capTarget!!
+                                        val delta = (totalDx / ppsNow).toDouble()
+                                        val dur = state.duration
+                                        val tol = (8.dp.toPx() / ppsNow).toDouble()
+                                        val playT = state.t
+                                        val cands = capSnapCands + playT
+                                        when (capMode) {
+                                            1 -> {
+                                                val len = capBaseEnd - capBaseStart
+                                                val maxStart = max(0.0, dur - len)
+                                                var ns = (capBaseStart + delta).coerceIn(0.0, maxStart)
+                                                if (snapOn) ns = snapMoveStart(ns, len, cands, tol).coerceIn(0.0, maxStart)
+                                                val ne = min(dur, ns + len)
+                                                state.gestureEdit { p ->
+                                                    p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(start = ns, end = ne) else it })
                                                 }
-                                                2 -> {
-                                                    var ns = (capBaseStart + delta).coerceIn(0.0, capBaseEnd - 0.2)
-                                                    if (abs(ns - playT) <= snapTol) ns = playT.coerceIn(0.0, capBaseEnd - 0.2)
-                                                    state.gestureEdit { p ->
-                                                        p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(start = ns) else it })
-                                                    }
-                                                    hint = "字幕起点 ${timeShort(ns)}"
-                                                }
-                                                3 -> {
-                                                    var ne = (capBaseEnd + delta).coerceIn(capBaseStart + 0.2, max(capBaseStart + 0.2, dur))
-                                                    if (abs(ne - playT) <= snapTol) ne = playT.coerceIn(capBaseStart + 0.2, max(capBaseStart + 0.2, dur))
-                                                    state.gestureEdit { p ->
-                                                        p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(end = ne) else it })
-                                                    }
-                                                    hint = "字幕终点 ${timeShort(ne)}"
-                                                }
+                                                if (state.selectedCaptionId != target.id) state.selectedCaptionId = target.id
+                                                hint = "字幕 ${timeShort(ns)} → ${timeShort(ne)}"
                                             }
-                                            ch.consume()
+                                            2 -> {
+                                                var ns = (capBaseStart + delta).coerceIn(0.0, capBaseEnd - 0.2)
+                                                if (snapOn) ns = snapTime(ns, cands, tol).coerceIn(0.0, capBaseEnd - 0.2)
+                                                state.gestureEdit { p ->
+                                                    p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(start = ns) else it })
+                                                }
+                                                hint = "字幕起点 ${timeShort(ns)}"
+                                            }
+                                            else -> {
+                                                var ne = (capBaseEnd + delta).coerceIn(capBaseStart + 0.2, max(capBaseStart + 0.2, dur))
+                                                if (snapOn) ne = snapTime(ne, cands, tol).coerceIn(capBaseStart + 0.2, max(capBaseStart + 0.2, dur))
+                                                state.gestureEdit { p ->
+                                                    p.copy(captions = p.captions.map { if (it.id == target.id) it.copy(end = ne) else it })
+                                                }
+                                                hint = "字幕终点 ${timeShort(ne)}"
+                                            }
                                         }
-                                    } else if (moved) {
+                                        ch.consume()
+                                    }
+                                }
+                                titleMode != 0 && titleTarget != null -> {
+                                    if (moved) {
+                                        totalDx += dx
+                                        state.playing = false
+                                        val target = titleTarget!!
+                                        val delta = (totalDx / ppsNow).toDouble()
+                                        val dur = state.duration
+                                        val tol = (8.dp.toPx() / ppsNow).toDouble()
+                                        val playT = state.t
+                                        val cands = titleSnapCands + playT
+                                        when (titleMode) {
+                                            1 -> {
+                                                val len = titleBaseEnd - titleBaseStart
+                                                val maxStart = max(0.0, dur - len)
+                                                var ns = (titleBaseStart + delta).coerceIn(0.0, maxStart)
+                                                if (snapOn) ns = snapMoveStart(ns, len, cands, tol).coerceIn(0.0, maxStart)
+                                                val ne = min(dur, ns + len)
+                                                state.gestureEdit { p ->
+                                                    p.copy(titles = p.titles.map { if (it.id == target.id) it.copy(start = ns, end = ne) else it })
+                                                }
+                                                if (state.selectedTitleId != target.id) {
+                                                    state.selectedTitleId = target.id
+                                                    state.selectedCaptionId = null
+                                                }
+                                                hint = "标题 ${timeShort(ns)} → ${timeShort(ne)}"
+                                            }
+                                            2 -> {
+                                                var ns = (titleBaseStart + delta).coerceIn(0.0, titleBaseEnd - 0.2)
+                                                if (snapOn) ns = snapTime(ns, cands, tol).coerceIn(0.0, titleBaseEnd - 0.2)
+                                                state.gestureEdit { p ->
+                                                    p.copy(titles = p.titles.map { if (it.id == target.id) it.copy(start = ns) else it })
+                                                }
+                                                hint = "标题起点 ${timeShort(ns)}"
+                                            }
+                                            else -> {
+                                                var ne = (titleBaseEnd + delta).coerceIn(titleBaseStart + 0.2, max(titleBaseStart + 0.2, dur))
+                                                if (snapOn) ne = snapTime(ne, cands, tol).coerceIn(titleBaseStart + 0.2, max(titleBaseStart + 0.2, dur))
+                                                state.gestureEdit { p ->
+                                                    p.copy(titles = p.titles.map { if (it.id == target.id) it.copy(end = ne) else it })
+                                                }
+                                                hint = "标题终点 ${timeShort(ne)}"
+                                            }
+                                        }
+                                        ch.consume()
+                                    }
+                                }
+                                else -> {
+                                    if (moved) {
                                         totalDx += dx
                                         state.playing = false
                                         state.seekTo((t0 - totalDx / ppsNow).toDouble())
@@ -321,6 +458,10 @@ fun EditorTimeline(
                             state.endGestureEdit()
                             hint = null
                         }
+                        if (titleMode != 0) {
+                            state.endGestureEdit()
+                            hint = null
+                        }
 
                         if (!moved && !multi) {
                             val x = down.position.x
@@ -334,8 +475,20 @@ fun EditorTimeline(
                                     state.playing = false
                                     if (cap != null) {
                                         state.selectedCaptionId = cap.id
+                                        state.selectedTitleId = null
                                         state.seekTo(cap.start)
                                         editCb()
+                                    } else {
+                                        state.seekTo(tt.coerceIn(0.0, state.duration))
+                                    }
+                                }
+                                y in titleZoneTop..titleZoneBottom -> {
+                                    val title = titleTarget?.let { ct -> p.titles.firstOrNull { it.id == ct.id } }
+                                        ?: p.titles.firstOrNull { tt >= it.start && tt <= it.end }
+                                    state.playing = false
+                                    if (title != null) {
+                                        state.selectTitle(title.id)
+                                        editTitleCb()
                                     } else {
                                         state.seekTo(tt.coerceIn(0.0, state.duration))
                                     }
@@ -344,7 +497,7 @@ fun EditorTimeline(
                                     var bestTl: Double? = null
                                     var bestD = (20.dp.toPx() / pps0).toDouble()
                                     p.clicks.forEach { c ->
-                                        val tl = sourceToTimeline(p.segments, c.t) ?: return@forEach
+                                        val tl = sourceToTimeline(p.segments, c.t, c.assetIndex) ?: return@forEach
                                         val d = abs(tl - tt)
                                         if (d < bestD) {
                                             bestD = d
@@ -399,6 +552,7 @@ fun EditorTimeline(
             val h = size.height
             val cx = w / 2f
             val proj = state.project
+            val projAssets = projectAssets(proj)
             val tNow = state.t
             val ppsF = pps
             fun xOf(tt: Double): Float = cx + ((tt - tNow) * ppsF).toFloat()
@@ -410,7 +564,10 @@ fun EditorTimeline(
             val capTop = mainBottom + TRACK_GAP.toPx()
             val capHpx = CAP_H.toPx()
             val capBottom = capTop + capHpx
-            val evTop = capBottom + TRACK_GAP.toPx()
+            val titleTop = capBottom + TRACK_GAP.toPx()
+            val titleHpx = TITLE_H.toPx()
+            val titleBottom = titleTop + titleHpx
+            val evTop = titleBottom + TRACK_GAP.toPx()
             val evHpx = EVENT_H.toPx()
             val evBottom = evTop + evHpx
             val trackRadius = 10.dp.toPx()
@@ -447,9 +604,10 @@ fun EditorTimeline(
             }
             trackBg(mainTop, mainHpx)
             trackBg(capTop, capHpx)
+            trackBg(titleTop, titleHpx)
             trackBg(evTop, evHpx)
 
-            /* ---------------- 主轨：胶片缩略图（按变速 / 转场后的时间线 span 绘制） ---------------- */
+            /* ---------------- 主轨：胶片缩略图 + 原声波形（按素材下标各取各的） ---------------- */
             val layout = buildTimelineLayout(proj.segments)
             val spans = layout.spans
             val padY = 2.dp.toPx()
@@ -464,6 +622,12 @@ fun EditorTimeline(
                 if (right - left < 3f) {
                     drawLine(StarColors.Violet500, Offset((left + right) / 2f, mainTop + 6.dp.toPx()), Offset((left + right) / 2f, mainBottom - 6.dp.toPx()), 2.dp.toPx())
                     return@forEachIndexed
+                }
+                val segAsset = projectAssets(proj).getOrElse(seg.assetIndex) { proj.asset }
+                val frames = filmstrips[segAsset.file].orEmpty()
+                val assetDuration = max(0.05, segAsset.duration)
+                val assetAspect = (segAsset.width.toFloat() / segAsset.height.coerceAtLeast(1).toFloat()).let {
+                    if (it.isFinite() && it > 0.05f) it else 16f / 9f
                 }
                 val top = mainTop + padY
                 val bottom = mainBottom - padY
@@ -504,6 +668,27 @@ fun EditorTimeline(
                                     drawContext.canvas.nativeCanvas.drawBitmap(bmp, null, dst, bmpPaint)
                                     xx += tileW
                                 }
+                            }
+                        }
+                    }
+                    // 原声波形：叠在胶片条中央偏下，与桌面端 ClipWaveform 一致
+                    if (waveformNow && segAsset.hasAudio) {
+                        val peaks = waveforms[seg.assetIndex].orEmpty()
+                        if (peaks.isNotEmpty()) {
+                            val midY = (top + bottom) / 2f + (bottom - top) * 0.08f
+                            val amp = (bottom - top) * 0.32f
+                            val stepX = 2.dp.toPx()
+                            var xx = left + 1.dp.toPx()
+                            while (xx < right) {
+                                val frac = ((xx - left) / max(1f, right - left)).coerceIn(0f, 0.9999f)
+                                val srcT = seg.start + (seg.end - seg.start) * frac
+                                val pi = ((srcT / assetDuration) * peaks.size).toInt().coerceIn(0, peaks.size - 1)
+                                val a = peaks[pi].coerceIn(0f, 1f)
+                                if (a > 0.015f) {
+                                    val half = max(1.2f, amp * a)
+                                    drawLine(Color(0xE6FFFFFF), Offset(xx, midY - half), Offset(xx, midY + half), 1.4.dp.toPx())
+                                }
+                                xx += stepX
                             }
                         }
                     }
@@ -598,7 +783,6 @@ fun EditorTimeline(
                 val barTop = capTop + 2.dp.toPx()
                 val barH = capHpx - 4.dp.toPx()
                 val barW = x1 - x0
-                // 选中：蓝底 + 白色手柄 + 字幕正文片段；未选中：半透明琥珀条
                 drawRoundRect(
                     if (sel) StarColors.Violet500 else StarColors.Moon.copy(alpha = 0.62f),
                     Offset(x0, barTop), Size(barW, barH), CornerRadius(4.dp.toPx()),
@@ -646,21 +830,70 @@ fun EditorTimeline(
                 }
             }
 
-            /* ---------------- 事件轨：运镜区间 + 聚焦点 + 标记 ---------------- */
-            val sessions = buildZoomSessions(proj.clicks, proj.zoom)
-            sessions.forEach { s ->
-                val tlStart = sourceToTimeline(proj.segments, s.start) ?: return@forEach
-                val tlEnd = sourceToTimeline(proj.segments, s.end) ?: (tlStart + (s.end - s.start))
-                val x0 = xOf(tlStart)
-                val x1 = xOf(tlEnd)
-                if (x1 < -4f || x0 > w + 4f) return@forEach
+            /* ---------------- 标题轨 ---------------- */
+            val titleHandleH = titleHpx + 8.dp.toPx()
+            val titleHandleW = 5.dp.toPx()
+            proj.titles.forEach { title ->
+                val x0 = xOf(title.start)
+                val x1 = max(x0 + 3.dp.toPx(), xOf(title.end))
+                if (x1 < -12f || x0 > w + 12f) return@forEach
+                val sel = title.id == state.selectedTitleId
+                val barTop = titleTop + 2.dp.toPx()
+                val barH = titleHpx - 4.dp.toPx()
+                val barW = x1 - x0
                 drawRoundRect(
-                    Color(0x262E6BFF), Offset(x0, evTop + 3.dp.toPx()),
-                    Size(max(3.dp.toPx(), x1 - x0), evHpx - 6.dp.toPx()), CornerRadius(4.dp.toPx()),
+                    if (sel) StarColors.Violet500 else TITLE_BAR_COLOR.copy(alpha = 0.78f),
+                    Offset(x0, barTop), Size(barW, barH), CornerRadius(4.dp.toPx()),
                 )
+                val label = title.text.trim().replace("\n", " ")
+                if (label.isNotEmpty() && barW > 30.dp.toPx()) {
+                    titlePaintText.textSize = 9.sp.toPx()
+                    val clip = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                Rect(x0 + 6.dp.toPx(), barTop, x1 - 6.dp.toPx(), barTop + barH),
+                                CornerRadius(3.dp.toPx()),
+                            )
+                        )
+                    }
+                    clipPath(clip) {
+                        drawContext.canvas.nativeCanvas.drawText(
+                            label, x0 + 6.dp.toPx(), barTop + barH * 0.5f + titlePaintText.textSize * 0.36f, titlePaintText,
+                        )
+                    }
+                }
+                if (sel) {
+                    val hy = titleTop + titleHpx / 2f - titleHandleH / 2f
+                    for (ex in floatArrayOf(x0, x1)) {
+                        drawRoundRect(
+                            Color.White, Offset(ex - titleHandleW / 2f, hy), Size(titleHandleW, titleHandleH),
+                            CornerRadius(titleHandleW / 2f),
+                        )
+                        drawRoundRect(
+                            StarColors.Violet500, Offset(ex - titleHandleW / 2f, hy), Size(titleHandleW, titleHandleH),
+                            CornerRadius(titleHandleW / 2f), style = Stroke(1.5.dp.toPx()),
+                        )
+                    }
+                }
+            }
+
+            /* ---------------- 事件轨：每段素材各自的运镜区间 + 聚焦点 + 标记 ---------------- */
+            projectAssets(proj).indices.forEach { ai ->
+                val sessions = buildZoomSessions(proj.clicks, proj.zoom, ai)
+                sessions.forEach { s ->
+                    val tlStart = sourceToTimeline(proj.segments, s.start, ai) ?: return@forEach
+                    val tlEnd = sourceToTimeline(proj.segments, s.end, ai) ?: (tlStart + (s.end - s.start))
+                    val x0 = xOf(tlStart)
+                    val x1 = xOf(tlEnd)
+                    if (x1 < -4f || x0 > w + 4f) return@forEach
+                    drawRoundRect(
+                        Color(0x262E6BFF), Offset(x0, evTop + 3.dp.toPx()),
+                        Size(max(3.dp.toPx(), x1 - x0), evHpx - 6.dp.toPx()), CornerRadius(4.dp.toPx()),
+                    )
+                }
             }
             proj.clicks.forEach { c ->
-                val tl = sourceToTimeline(proj.segments, c.t) ?: return@forEach
+                val tl = sourceToTimeline(proj.segments, c.t, c.assetIndex) ?: return@forEach
                 val x = xOf(tl)
                 if (x < -6f || x > w + 6f) return@forEach
                 val cy = evTop + evHpx / 2f
@@ -707,6 +940,46 @@ fun EditorTimeline(
     }
 }
 
+/** 多素材胶片条：每个素材文件各自抽 56 帧，按 asset.file 索引，素材增多时增量加载。 */
+@Composable
+fun rememberFilmstrips(projectDir: File, assets: List<Asset>, count: Int): Map<String, List<ImageBitmap?>> {
+    val key = assets.joinToString("|") { "${it.file}:${it.duration}" }
+    val map = remember(key) { mutableStateMapOf<String, List<ImageBitmap?>>() }
+    LaunchedEffect(key, count) {
+        for (asset in assets) {
+            if (map.containsKey(asset.file)) continue
+            val file = File(projectDir, asset.file)
+            if (!file.isFile || asset.duration <= 0.05) {
+                map[asset.file] = emptyList()
+                continue
+            }
+            val frames = withContext(Dispatchers.IO) {
+                loadFilmstripFrames(file.absolutePath, asset.duration, count)
+            }
+            map[asset.file] = frames
+        }
+    }
+    return map
+}
+
+/** 原声波形缓存：只在开启波形显示时后台解码，结果写入 waveforms/asset-<index>.json。 */
+@Composable
+fun rememberWaveforms(projectDir: File, assets: List<Asset>, enabled: Boolean): Map<Int, List<Float>> {
+    val key = assets.joinToString("|") { "${it.file}:${it.duration}:${it.hasAudio}" }
+    val map = remember(key) { mutableStateMapOf<Int, List<Float>>() }
+    LaunchedEffect(key, enabled) {
+        if (!enabled) return@LaunchedEffect
+        assets.forEachIndexed { index, asset ->
+            if (!asset.hasAudio || map.containsKey(index)) return@forEachIndexed
+            val peaks = withContext(Dispatchers.IO) {
+                runCatching { WaveformExtractor.peaksForAsset(projectDir, index, asset) }.getOrDefault(emptyList())
+            }
+            if (peaks.isNotEmpty()) map[index] = peaks
+        }
+    }
+    return map
+}
+
 /** 时间码：mm:ss.d，剪辑台通用。 */
 fun timeShort(t: Double): String {
     val safe = t.coerceAtLeast(0.0)
@@ -721,5 +994,8 @@ fun ratioAspect(ratio: String): Float = when (ratio) {
     "1:1" -> 1f
     "4:3" -> 4f / 3f
     "21:9" -> 21f / 9f
+    "2.39:1" -> 2.39f
+    "1:2.39" -> 1f / 2.39f
+    "3:4" -> 3f / 4f
     else -> 16f / 9f
 }

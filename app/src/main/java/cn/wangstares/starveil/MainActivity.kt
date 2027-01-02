@@ -16,12 +16,16 @@ import androidx.compose.ui.platform.LocalContext
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.record.RecorderController
+import cn.wangstares.starveil.ui.AnnouncementDialog
 import cn.wangstares.starveil.ui.EditorScreen
 import cn.wangstares.starveil.ui.HomeScreen
+import cn.wangstares.starveil.ui.loadReleaseNotes
 import cn.wangstares.starveil.ui.RecordSetupScreen
 import cn.wangstares.starveil.ui.RecordingScreen
 import cn.wangstares.starveil.ui.theme.StarVeilTheme
+import cn.wangstares.starveil.updater.ReleaseNote
 import cn.wangstares.starveil.updater.UpdateManager
+import cn.wangstares.starveil.updater.findRelease
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,6 +63,7 @@ fun StarVeilApp(store: ProjectStore, updates: UpdateManager) {
     @Suppress("UNUSED_VARIABLE") val ctx = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var projects by remember { mutableStateOf<List<Project>>(emptyList()) }
+    var startupAnnouncement by remember { mutableStateOf<ReleaseNote?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -70,6 +75,12 @@ fun StarVeilApp(store: ProjectStore, updates: UpdateManager) {
     LaunchedEffect(Unit) {
         refresh()
         updates.autoCheckOnLaunch()
+        // 新版本首次启动弹出更新公告；关闭时记录 last_seen_version，与桌面端一致。
+        val prefs = ctx.applicationContext.getSharedPreferences("starveil.app", android.content.Context.MODE_PRIVATE)
+        if (prefs.getString("last_seen_version", "") != BuildConfig.VERSION_NAME) {
+            val note = findRelease(BuildConfig.VERSION_NAME, loadReleaseNotes(ctx.applicationContext))
+            if (note != null) startupAnnouncement = note
+        }
     }
 
     val recording by RecorderController.recording.collectAsState()
@@ -122,6 +133,17 @@ fun StarVeilApp(store: ProjectStore, updates: UpdateManager) {
             onBack = {
                 refresh()
                 screen = Screen.Home
+            },
+        )
+    }
+
+    startupAnnouncement?.let { note ->
+        AnnouncementDialog(
+            release = note,
+            onClose = {
+                ctx.applicationContext.getSharedPreferences("starveil.app", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("last_seen_version", BuildConfig.VERSION_NAME).apply()
+                startupAnnouncement = null
             },
         )
     }

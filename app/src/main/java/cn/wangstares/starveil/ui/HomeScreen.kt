@@ -1,5 +1,6 @@
 package cn.wangstares.starveil.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -25,7 +26,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +58,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.wangstares.starveil.BuildConfig
 import cn.wangstares.starveil.StarVeilApplication
+import cn.wangstares.starveil.core.ProjectSort
 import cn.wangstares.starveil.core.ProjectStore
+import cn.wangstares.starveil.core.appendAssetToProject
+import cn.wangstares.starveil.core.assetHasAudio
+import cn.wangstares.starveil.core.filterAndSortProjects
+import cn.wangstares.starveil.core.projectAssets
+import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.updater.UpdateManager
 import cn.wangstares.starveil.updater.UpdatePhase
@@ -102,6 +113,25 @@ fun HomeScreen(
     var showAllProjects by remember { mutableStateOf(false) }
     var libraryKind by remember { mutableStateOf("video") }
     var libraryBusy by remember { mutableStateOf(false) }
+    var pendingImportUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var duplicatingId by remember { mutableStateOf<String?>(null) }
+    val homePrefs = remember { context.getSharedPreferences("starveil.home", 0) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(ProjectSort.fromId(homePrefs.getString("sort", null))) }
+    val visibleProjects = remember(projects, query, sort) { filterAndSortProjects(projects, query, sort) }
+
+    fun duplicateProject(p: Project) {
+        if (duplicatingId != null) return
+        duplicatingId = p.id
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { store.duplicateProject(p.id) } }
+            duplicatingId = null
+            result.onSuccess { copy ->
+                onRefresh()
+                toast = "已复制为「${copy.name}」"
+            }.onFailure { toast = "复制失败：${it.message ?: "请稍后再试"}" }
+        }
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -111,43 +141,59 @@ fun HomeScreen(
     }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            importing = true
-            importProgress = 0 to uris.size
-            scope.launch {
-                val imported = mutableListOf<Project>()
-                var firstError: String? = null
-                uris.forEachIndexed { index, uri ->
-                    importProgress = index to uris.size
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { store.importFromUri(uri) }
-                    }
-                    result.onSuccess { imported += it }
-                        .onFailure { if (firstError == null) firstError = it.message ?: "导入失败，请换一个视频再试" }
-                }
-                importing = false
-                importProgress = null
-                onRefresh()
-                when {
-                    imported.size == 1 && firstError == null -> {
-                        toast = "已导入「${imported.first().name}」"
-                        onOpen(imported.first())
-                    }
-                    imported.isNotEmpty() -> {
-                        toast = if (firstError == null) {
-                            "已导入 ${imported.size} 个视频，每个视频生成一个独立工程"
-                        } else {
-                            "已导入 ${imported.size} 个视频，${uris.size - imported.size} 个失败"
-                        }
-                    }
-                    firstError != null -> toast = firstError
-                }
-            }
-        }
+        if (uris.isNotEmpty()) pendingImportUris = uris
     }
 
     fun launchImport() {
         if (!importing) importer.launch(arrayOf("video/*"))
+    }
+
+    fun startImport(chosen: List<Uri>) {
+        if (chosen.isEmpty() || importing) return
+        pendingImportUris = null
+        importing = true
+        importProgress = 0 to chosen.size
+        scope.launch {
+            var project: Project? = null
+            var okAssets = 0
+            var failed = 0
+            var firstError: String? = null
+            chosen.forEachIndexed { index, uri ->
+                importProgress = index to chosen.size
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val cur = project
+                        if (cur == null) {
+                            val created = store.importFromUri(uri)
+                            project = created
+                            okAssets += 1
+                        } else {
+                            val asset = store.appendAssetFromUri(cur.id, uri)
+                            val next = appendAssetToProject(cur, asset).first
+                            val saved = store.save(next)
+                            project = saved
+                            okAssets += 1
+                        }
+                    }
+                }
+                result.onFailure {
+                    failed++
+                    if (firstError == null) firstError = it.message ?: "导入失败，请换一个视频再试"
+                }
+            }
+            importing = false
+            importProgress = null
+            onRefresh()
+            val imported = project
+            when {
+                imported != null && failed == 0 -> {
+                    toast = if (okAssets > 1) "已导入 $okAssets 段素材到同一个工程" else "已导入「${imported.name}」"
+                    onOpen(imported)
+                }
+                imported != null -> toast = "已导入 $okAssets 段素材，$failed 个文件失败：${firstError ?: "无法读取"}"
+                firstError != null -> toast = firstError
+            }
+        }
     }
 
     val hasUpdate = updateState.info?.available == true || updateState.readyVersion != null
@@ -237,7 +283,7 @@ fun HomeScreen(
                             primary = false,
                             icon = GlyphKind.Folder,
                             title = "导入已有视频",
-                            desc = "支持一次多选多个视频，每个视频生成一个独立工程。",
+                            desc = "支持一次多选多个视频，先预览封面与信息，再按顺序拼成同一个工程。",
                             action = importProgress?.let { (done, total) ->
                                 "正在导入 ${minOf(total, done + 1)}/$total…"
                             } ?: "选择视频",
@@ -254,13 +300,14 @@ fun HomeScreen(
                     /* ---------------- 项目区：一屏内横向滑动 ---------------- */
                     if (projects.isNotEmpty()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text("全部项目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "共 ${projects.size} 个项目 · 左右滑动查看",
+                                    if (query.isNotBlank()) "找到 ${visibleProjects.size} / ${projects.size} 个 · 左右滑动查看"
+                                    else "共 ${projects.size} 个项目 · 左右滑动查看",
                                     color = StarColors.TextMuted,
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
@@ -269,6 +316,16 @@ fun HomeScreen(
                             }
                             SmallChip("全部 ${projects.size}") { showAllProjects = true }
                         }
+                        ProjectSearchSortRow(
+                            query = query,
+                            onQueryChange = { query = it },
+                            sort = sort,
+                            onSortChange = {
+                                sort = it
+                                homePrefs.edit().putString("sort", it.id).apply()
+                            },
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
                     }
 
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -277,6 +334,18 @@ fun HomeScreen(
                                 compact = shortScreen,
                                 modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                             )
+                        } else if (visibleProjects.isEmpty()) {
+                            Column(
+                                Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text("没有找到包含「${query.trim()}」的项目", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Spacer(Modifier.height(6.dp))
+                                Text("换个关键词，或清除搜索查看全部 ${projects.size} 个项目", color = StarColors.TextMuted, fontSize = 11.5.sp)
+                                Spacer(Modifier.height(10.dp))
+                                SmallChip("清除搜索") { query = "" }
+                            }
                         } else {
                             val areaH = maxHeight.value
                             val compact = areaH < 150f
@@ -286,13 +355,15 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
                             ) {
-                                items(projects, key = { it.id }) { p ->
+                                items(visibleProjects, key = { it.id }) { p ->
                                     if (compact) {
                                         CompactProjectChip(
                                             project = p,
                                             onClick = { onOpen(p) },
                                             onDelete = { deleting = p },
                                             onRename = { renaming = p },
+                                            onDuplicate = { duplicateProject(p) },
+                                            copying = duplicatingId == p.id,
                                         )
                                     } else {
                                         ProjectPosterCard(
@@ -301,6 +372,8 @@ fun HomeScreen(
                                             onClick = { onOpen(p) },
                                             onDelete = { deleting = p },
                                             onRename = { renaming = p },
+                                            onDuplicate = { duplicateProject(p) },
+                                            copying = duplicatingId == p.id,
                                         )
                                     }
                                 }
@@ -372,7 +445,7 @@ fun HomeScreen(
             if (showAllProjects) {
                 StarBottomSheet(
                     title = "全部项目",
-                    subtitle = "共 ${projects.size} 个 · 点卡片进入剪辑",
+                    subtitle = if (query.isNotBlank()) "找到 ${visibleProjects.size} / ${projects.size} 个 · 点卡片进入剪辑" else "共 ${projects.size} 个 · 点卡片进入剪辑",
                     leading = GlyphKind.Folder,
                     onDismiss = { showAllProjects = false },
                     heightFraction = 0.86f,
@@ -387,17 +460,37 @@ fun HomeScreen(
                             Text("回到首页点「录制屏幕或窗口」或「导入已有视频」", color = StarColors.TextMuted, fontSize = 12.sp)
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            projects.forEach { p ->
-                                ProjectRowCard(
-                                    project = p,
-                                    onClick = {
-                                        showAllProjects = false
-                                        onOpen(p)
-                                    },
-                                    onDelete = { deleting = p },
-                                    onRename = { renaming = p },
-                                )
+                        ProjectSearchSortRow(
+                            query = query,
+                            onQueryChange = { query = it },
+                            sort = sort,
+                            onSortChange = {
+                                sort = it
+                                homePrefs.edit().putString("sort", it.id).apply()
+                            },
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                        if (visibleProjects.isEmpty()) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("没有找到包含「${query.trim()}」的项目", color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Spacer(Modifier.height(8.dp))
+                                SmallChip("清除搜索") { query = "" }
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                visibleProjects.forEach { p ->
+                                    ProjectRowCard(
+                                        project = p,
+                                        onClick = {
+                                            showAllProjects = false
+                                            onOpen(p)
+                                        },
+                                        onDelete = { deleting = p },
+                                        onRename = { renaming = p },
+                                        onDuplicate = { duplicateProject(p) },
+                                        copying = duplicatingId == p.id,
+                                    )
+                                }
                             }
                         }
                     }
@@ -471,6 +564,84 @@ fun HomeScreen(
                 TextButton(onClick = { deleting = null }) { Text("保留", color = StarColors.TextSecondary) }
             },
         )
+    }
+    pendingImportUris?.let { uris ->
+        ImportPreviewDialog(
+            uris = uris,
+            title = "导入视频",
+            confirmLabel = "导入所选",
+            onDismiss = { if (!importing) pendingImportUris = null },
+            onConfirm = { chosen -> startImport(chosen) },
+        )
+    }
+}
+
+
+@Composable
+private fun ProjectSearchSortRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    sort: ProjectSort,
+    onSortChange: (ProjectSort) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(10.dp)).background(StarColors.Panel)
+                .border(1.dp, StarColors.Line, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(GlyphKind.Folder, tint = StarColors.TextMuted, size = 12.dp)
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) Text("搜索项目名称…", color = StarColors.TextMuted, fontSize = 11.5.sp)
+                BasicTextField(
+                    value = query,
+                    onValueChange = { if (it.length <= 40) onQueryChange(it) },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = StarColors.TextPrimary, fontSize = 11.5.sp),
+                    cursorBrush = SolidColor(StarColors.Violet400),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Text(
+                    "清除",
+                    color = StarColors.Violet300,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onQueryChange("") }.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Box {
+            Row(
+                Modifier.height(32.dp).clip(RoundedCornerShape(10.dp)).background(StarColors.Panel)
+                    .border(1.dp, StarColors.Line, RoundedCornerShape(10.dp)).clickable { menu = true }
+                    .padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(sort.label, color = StarColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(3.dp))
+                Glyph(GlyphKind.ChevronDown, tint = StarColors.TextMuted, size = 12.dp)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                ProjectSort.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                option.label,
+                                color = if (option == sort) StarColors.Violet500 else StarColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (option == sort) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        },
+                        onClick = { menu = false; onSortChange(option) },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -616,10 +787,14 @@ private fun ProjectPosterCard(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit = {},
+    copying: Boolean = false,
 ) {
     val count = project.clicks.count { it.enabled }
+    val assets = projectAssets(project)
+    val total = timelineDuration(project)
     val ctx = LocalContext.current
-    val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val coverPath = remember(project.id, project.asset.file) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
     val cover = rememberVideoCover(coverPath, 0.0)
     Column(
         Modifier
@@ -656,8 +831,17 @@ private fun ProjectPosterCard(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
             )
+            if (assets.size > 1) {
+                Text(
+                    "${assets.size} 段素材",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xAA2E6BFF)).padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
             Text(
-                formatDuration(project.asset.duration),
+                formatDuration(total),
                 color = Color.White,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
@@ -671,7 +855,8 @@ private fun ProjectPosterCard(
         )
         Spacer(Modifier.height(1.dp))
         Text(
-            "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps · " +
+            if (assets.size > 1) "${assets.size} 段素材 · ${project.asset.width}×${project.asset.height}"
+            else "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps · " +
                 if (count > 0) "$count 次点击运镜" else "手动运镜",
             color = StarColors.TextSecondary,
             fontSize = 11.sp,
@@ -683,8 +868,10 @@ private fun ProjectPosterCard(
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("继续剪辑 →", color = StarColors.AccentText, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            CardTextAction(if (copying) "复制中…" else "复制", onDuplicate)
+            Spacer(Modifier.width(1.dp))
             CardTextAction("重命名", onRename)
-            Spacer(Modifier.width(2.dp))
+            Spacer(Modifier.width(1.dp))
             CardTextAction("删除", onDelete, danger = true)
         }
     }
@@ -706,8 +893,12 @@ private fun CompactProjectChip(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit = {},
+    copying: Boolean = false,
 ) {
     val count = project.clicks.count { it.enabled }
+    val total = timelineDuration(project)
+    val assets = projectAssets(project)
     Row(
         Modifier
             .width(236.dp)
@@ -726,10 +917,11 @@ private fun CompactProjectChip(
         Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
             Text(project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${formatDuration(project.asset.duration)} · ${if (count > 0) "$count 次点击" else "手动运镜"}",
+                "${formatDuration(total)} · ${if (assets.size > 1) "${assets.size} 段素材" else if (count > 0) "$count 次点击" else "手动运镜"}",
                 color = StarColors.TextMuted, fontSize = 10.5.sp, maxLines = 1,
             )
         }
+        CardMiniAction(GlyphKind.Copy, onDuplicate)
         CardMiniAction(GlyphKind.Pencil, onRename)
         CardMiniAction(GlyphKind.Trash, onDelete)
     }
@@ -744,10 +936,19 @@ private fun CardMiniAction(glyph: GlyphKind, onClick: () -> Unit) {
 
 /** 全部项目面板里的完整横向列表卡。 */
 @Composable
-private fun ProjectRowCard(project: Project, onClick: () -> Unit, onDelete: () -> Unit, onRename: () -> Unit = {}) {
+private fun ProjectRowCard(
+    project: Project,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onRename: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
+    copying: Boolean = false,
+) {
     val count = project.clicks.count { it.enabled }
+    val assets = projectAssets(project)
+    val total = timelineDuration(project)
     val ctx = LocalContext.current
-    val coverPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val coverPath = remember(project.id, project.asset.file) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
     val cover = rememberVideoCover(coverPath, 0.0)
     Row(
         Modifier
@@ -786,7 +987,7 @@ private fun ProjectRowCard(project: Project, onClick: () -> Unit, onDelete: () -
                 modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 2.dp),
             )
             Text(
-                formatDuration(project.asset.duration),
+                formatDuration(total),
                 color = Color.White,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
@@ -799,16 +1000,27 @@ private fun ProjectRowCard(project: Project, onClick: () -> Unit, onDelete: () -
                     project.name, color = StarColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !copying, onClick = onDuplicate).padding(5.dp)) {
+                    Glyph(GlyphKind.Copy, tint = StarColors.TextMuted, size = 13.dp)
+                }
                 Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRename).padding(5.dp)) {
                     Glyph(GlyphKind.Pencil, tint = StarColors.TextMuted, size = 13.dp)
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text("${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps", color = StarColors.TextSecondary, fontSize = 11.5.sp)
+            Text(
+                if (assets.size > 1) "${assets.size} 段素材 · ${project.asset.width}×${project.asset.height} · 共 ${formatDuration(total)}"
+                else "${project.asset.width}×${project.asset.height} · ${project.asset.fps.toInt()} fps",
+                color = StarColors.TextSecondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (project.asset.hasAudio) {
+                if (assetHasAudio(project)) {
                     MiniTag("原声")
+                    Spacer(Modifier.width(6.dp))
+                }
+                if (assets.size > 1) {
+                    MiniTag("${assets.size} 段")
                     Spacer(Modifier.width(6.dp))
                 }
                 MiniTag(if (count > 0) "$count 次点击运镜" else "手动运镜")

@@ -84,3 +84,22 @@ private fun decodeScaled(r: MediaMetadataRetriever, sec: Double, reqW: Int, reqH
     if (outW >= full.width && outH >= full.height) return full
     return runCatching { Bitmap.createScaledBitmap(full, outW, outH, true) }.getOrNull() ?: full
 }
+/** 纯 IO 版胶片条抽帧：供多素材时间线在后台一次返回一个素材的全部缩略图。 */
+fun loadFilmstripFrames(videoPath: String, duration: Double, count: Int): List<ImageBitmap?> {
+    if (duration <= 0.05 || count <= 0) return emptyList()
+    val out = ArrayList<ImageBitmap?>(count)
+    val retriever = MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(videoPath)
+        for (i in 0 until count) {
+            val srcT = (i + 0.5) / count * duration
+            val bmp = decodeScaled(retriever, srcT, 96, 192)
+            out.add(bmp?.asImageBitmap())
+        }
+    } catch (_: Throwable) {
+        while (out.size < count) out.add(null)
+    } finally {
+        runCatching { retriever.release() }
+    }
+    return out
+}

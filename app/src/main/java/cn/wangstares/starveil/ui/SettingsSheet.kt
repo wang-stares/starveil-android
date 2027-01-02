@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +59,7 @@ private enum class SettingsTab(val label: String) {
 }
 
 private val GUIDE_STEPS = listOf(
-    Triple("01", "录制或导入", "在「录制屏幕或窗口」里选帧率、麦克风与点击自动运镜；已有视频可在首页一次多选导入，每个视频生成独立工程。"),
+    Triple("01", "录制或导入", "在「录制屏幕或窗口」里选帧率、麦克风与点击自动运镜；已有视频可在首页多选导入，按顺序拼成同一个工程，剪辑台里还能继续追加素材。"),
     Triple("02", "让镜头自己动", "点击会生成推近与回落，连续的点击合并为一次运镜，焦点平滑移动；可在「运镜」面板调整倍率、停留与缓动。"),
     Triple("03", "精剪片段", "在时间线上拖动播放头与两端白色手柄修剪，或分割、删除片段；剪辑面板里还能调变速、裁剪、旋转、动画与转场。"),
     Triple("04", "字幕、场景与音乐", "在「字幕」面板添加并校对台词，在「画布」面板调比例、背景与圆角；需要配乐时在「音乐」面板直接选曲或从素材库添加。"),
@@ -234,7 +235,7 @@ private fun GeneralSettings(updates: UpdateManager, onOpenLibrary: () -> Unit) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                     SwitchRow(
                         title = "启动时自动检查更新",
-                        subtitle = "启动星幕时自动识别新版本，不打断当前工作。",
+                        subtitle = if (state.autoCheck) "启动星幕时自动识别新版本，不打断当前工作。" else "启动时自动检查已关闭，可随时到「关于与更新」手动检查。",
                         checked = state.autoCheck,
                         onChange = { updates.setAutoCheck(it) },
                     )
@@ -259,9 +260,14 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
     val latest = info?.latestVersion ?: state.readyVersion ?: ""
     val phase = state.phase
     val percent = progressPercent(state.downloaded, state.total.takeIf { it > 0 } ?: (info?.asset?.size ?: 0L))
+    var historyOpen by remember { mutableStateOf(false) }
+    val releases = remember(context) { loadReleaseNotes(context) }
+
+    // 进入「关于与更新」页时绕过 30 分钟节流重新检查一次；正在下载或已有可用版本时不打扰。
+    LaunchedEffect(Unit) { updates.checkOnAboutEnter() }
 
     var updateTitle = "当前版本 v${BuildConfig.VERSION_NAME}"
-    var updateSub = "星幕会在启动时按设置自动检查更新，也可以随时手动检查。"
+    var updateSub = if (state.autoCheck) "星幕会在启动时按设置自动检查更新，也可以随时手动检查。" else "启动时自动检查已关闭，可以随时手动检查更新。"
     var updateAction = "检查更新"
     var actionEnabled = true
     when {
@@ -296,7 +302,7 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
             updateAction = "查看更新"
         }
         phase == UpdatePhase.UP_TO_DATE -> {
-            updateSub = "当前已是最新版本，星幕会在启动时按设置自动检查更新。"
+            updateSub = if (state.autoCheck) "当前已是最新版本，星幕会在启动时按设置自动检查更新。" else "当前已是最新版本，启动时自动检查已关闭，可随时手动检查。"
         }
     }
 
@@ -351,6 +357,18 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
         }
 
         Column {
+            GroupTitle("更新公告")
+            SettingsCard {
+                SettingsRow(
+                    title = "查看更新公告",
+                    subtitle = "查看本版及历史版本的改动内容",
+                    trailing = { Glyph(GlyphKind.ChevronRight, tint = StarColors.TextMuted, size = 17.dp) },
+                    onClick = { historyOpen = true },
+                )
+            }
+        }
+
+        Column {
             GroupTitle("使用指南")
             SettingsCard {
                 GUIDE_STEPS.forEachIndexed { index, (num, title, desc) ->
@@ -387,6 +405,13 @@ private fun AboutSettings(updates: UpdateManager, context: Context, onCloseForUp
             color = StarColors.TextMuted,
             fontSize = 11.sp,
             modifier = Modifier.padding(horizontal = 2.dp),
+        )
+    }
+    if (historyOpen) {
+        ReleaseHistoryDialog(
+            releases = releases,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onDismiss = { historyOpen = false },
         )
     }
 }

@@ -1,6 +1,7 @@
 package cn.wangstares.starveil.ui
 
 import android.media.MediaPlayer
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.wangstares.starveil.StarVeilApplication
 import cn.wangstares.starveil.core.Srt
+import cn.wangstares.starveil.core.assetAt
+import cn.wangstares.starveil.core.buildTimelineLayout
+import cn.wangstares.starveil.core.clipSpeed
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.timelineToSource
 import cn.wangstares.starveil.core.visibleRect
 import cn.wangstares.starveil.core.zoomAt
@@ -74,6 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -116,6 +122,11 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
     var fullPreview by remember { mutableStateOf(false) }
     var focusMode by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val prefs = remember { ctx.getSharedPreferences("starveil.timeline", 0) }
+    var showWaveform by remember { mutableStateOf(prefs.getBoolean("waveform", true)) }
+    var snapEnabled by remember { mutableStateOf(prefs.getBoolean("snap", true)) }
+    var pendingAppendUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var appending by remember { mutableStateOf(false) }
 
     val postToast: (String) -> Unit = { toast = it }
 
@@ -211,6 +222,13 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
         }
     }
 
+    // 追加视频：与桌面端一样先看封面与信息，确认后接到当前工程时间线末尾
+    val appendPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) pendingAppendUris = uris
+    }
+    val appendState = remember(projectId) { OriginalAudioPlayer() }
+    DisposableEffect(projectId) { onDispose { appendState.release() } }
+
     val screenW = LocalConfiguration.current.screenWidthDp
     val initialPps = remember(projectId) {
         ((screenW - 20f) * 0.94f / state.duration.coerceAtLeast(1.0).toFloat()).coerceIn(18f, 140f)
@@ -276,12 +294,41 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
     }
 
     val aspect = ratioAspect(project.scene.ratio)
-    val assetAspect = (project.asset.width.toFloat() / project.asset.height.coerceAtLeast(1).toFloat()).let {
-        if (it.isFinite() && it > 0.05f) it else 16f / 9f
-    }
-    val videoPath = remember(project.id) { ctx.filesDir.resolve("projects/${project.id}/${project.asset.file}").absolutePath }
+    val projectDir = remember(project.id) { File(ctx.filesDir, "projects/${project.id}") }
     val hit = timelineToSource(project.segments, state.t)
-    val sample = zoomAt(hit?.sourceT ?: -100.0, project.clicks, project.zoom)
+    val sample = zoomAt(hit?.sourceT ?: -100.0, project.clicks, project.zoom, hit?.assetIndex ?: 0)
+    val activeSeg = hit?.let { h -> project.segments.getOrNull(h.index) }
+    val activeAsset = activeSeg?.let { assetAt(project, it.assetIndex) }
+    val activeSpeed = activeSeg?.let { clipSpeed(it) } ?: 1.0
+    val activeHasAudio = activeAsset?.hasAudio == true
+
+    // 原声试听：跟随播放头同步当前片段素材的声音与音量（导出规则仍由 AudioMixPipeline 处理）
+    LaunchedEffect(state.playing, hit?.segmentId, activeAsset?.file, project.audioMute, project.originalVolume, activeSpeed) {
+        val asset = activeAsset
+        if (!state.playing || asset == null || !activeHasAudio || project.audioMute) {
+            appendState.bind(null, 0.0, false, 1.0, 0f)
+            return@LaunchedEffect
+        }
+        val file = File(projectDir, asset.file)
+        if (!file.isFile) {
+            appendState.bind(null, 0.0, false, 1.0, 0f)
+            return@LaunchedEffect
+        }
+        val path = file.absolutePath
+        val vol = (project.originalVolume / 100.0).coerceIn(0.0, 1.0).toFloat()
+        appendState.bind(path, hit?.sourceT ?: 0.0, true, activeSpeed, vol)
+        while (state.playing) {
+            delay(450)
+            val curHit = timelineToSource(state.project.segments, state.t)
+            if (curHit != null && curHit.segmentId == hit?.segmentId) {
+                val p = state.project
+                val seg = p.segments.getOrNull(curHit.index)
+                val a = seg?.let { assetAt(p, it.assetIndex) }
+                val v = (p.originalVolume / 100.0).coerceIn(0.0, 1.0).toFloat()
+                appendState.syncDrift(curHit.sourceT, v, seg?.let { clipSpeed(it) } ?: 1.0)
+            }
+        }
+    }
 
     StarVeilBackground {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -348,7 +395,7 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                                             val nx = (off.x / size.width).toDouble().coerceIn(0.0, 1.0)
                                             val ny = (off.y / size.height).toDouble().coerceIn(0.0, 1.0)
                                             val h = timelineToSource(state.project.segments, state.t) ?: return@detectTapGestures
-                                            val s = zoomAt(h.sourceT, state.project.clicks, state.project.zoom)
+                                            val s = zoomAt(h.sourceT, state.project.clicks, state.project.zoom, state.t, state.duration, h.assetIndex)
                                             val vis = visibleRect(s)
                                             val sx = (vis.x + nx * vis.w).coerceIn(0.02, 0.98)
                                             val sy = (vis.y + ny * vis.h).coerceIn(0.02, 0.98)
@@ -406,15 +453,45 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
                     ) { Glyph(GlyphKind.Fullscreen, tint = StarColors.TextPrimary, size = 17.dp) }
                 }
 
+                /* ---------------- 时间线工具条 ---------------- */
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TimelineToggleChip(if (showWaveform) "波形 · 开" else "波形", showWaveform) {
+                        showWaveform = !showWaveform
+                        prefs.edit().putBoolean("waveform", showWaveform).apply()
+                    }
+                    TimelineToggleChip(if (snapEnabled) "吸附 · 开" else "吸附", snapEnabled) {
+                        snapEnabled = !snapEnabled
+                        prefs.edit().putBoolean("snap", snapEnabled).apply()
+                        postToast(if (snapEnabled) "拖动时会吸附到播放头与边界" else "已关闭时间线吸附")
+                    }
+                    TimelineToggleChip("复制", false) {
+                        val msg = state.duplicateSelection()
+                        postToast(msg ?: "先选中片段、字幕或标题")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TimelineToggleChip(if (appending) "导入中…" else "＋ 素材", false) {
+                        if (!appending) appendPicker.launch(arrayOf("video/*"))
+                    }
+                }
+
                 /* ---------------- 剪映式时间线 ---------------- */
                 EditorTimeline(
                     state = state,
-                    videoPath = videoPath,
-                    assetAspect = assetAspect,
+                    projectDir = projectDir,
+                    showWaveform = showWaveform,
+                    snapEnabled = snapEnabled,
                     pps = pps,
                     onPpsChange = { pps = it },
                     onEditCaption = {
                         tool = "字幕"
+                        focusMode = false
+                    },
+                    onEditTitle = {
+                        tool = "标题"
                         focusMode = false
                     },
                     modifier = Modifier.padding(horizontal = 10.dp),
@@ -499,6 +576,39 @@ fun EditorScreen(projectId: String, onBack: () -> Unit) {
 
     if (showExport) {
         ExportDialog(project = project, onDismiss = { showExport = false })
+    }
+
+    pendingAppendUris?.let { uris ->
+        ImportPreviewDialog(
+            uris = uris,
+            title = "追加素材到时间线",
+            confirmLabel = "追加到时间线",
+            onDismiss = { if (!appending) pendingAppendUris = null },
+            onConfirm = { chosen ->
+                if (chosen.isEmpty()) return@ImportPreviewDialog
+                appending = true
+                pendingAppendUris = null
+                scope.launch {
+                    val added = withContext(Dispatchers.IO) {
+                        val list = ArrayList<cn.wangstares.starveil.model.Asset>()
+                        var failed = 0
+                        for (u in chosen) {
+                            runCatching { store.appendAssetFromUri(projectId, u) }
+                                .onSuccess { list.add(it) }
+                                .onFailure { failed++ }
+                        }
+                        list to failed
+                    }
+                    appending = false
+                    if (added.first.isNotEmpty()) {
+                        state.appendAssets(added.first)
+                        postToast("已追加 ${added.first.size} 段素材" + if (added.second > 0) "，${added.second} 个文件失败" else "")
+                    } else {
+                        postToast("追加失败：所选文件无法读取")
+                    }
+                }
+            },
+        )
     }
 
     if (showRename) {
@@ -627,4 +737,23 @@ private fun EditorToolSheet(
             }
         }
     }
+}
+/** 时间线工具条小胶囊：开启态用主色实心，关闭态用浅底描边。 */
+@Composable
+fun TimelineToggleChip(text: String, active: Boolean, onClick: () -> Unit) {
+    val bg = if (active) StarColors.Violet500 else StarColors.Panel
+    val fg = if (active) Color.White else StarColors.TextSecondary
+    Text(
+        text = text,
+        color = fg,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, if (active) StarColors.Violet500 else StarColors.Line, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+    )
 }

@@ -5,7 +5,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.core.ZoomSession
+import cn.wangstares.starveil.core.appendAssetToProject
+import cn.wangstares.starveil.core.assetDuration
 import cn.wangstares.starveil.core.buildTimelineLayout
+import cn.wangstares.starveil.core.duplicateStartAfter
+import cn.wangstares.starveil.core.replaceCaptionText as replaceCaptionTextCore
+import cn.wangstares.starveil.core.shiftCaptions as shiftCaptionsCore
+import cn.wangstares.starveil.model.Asset
 import cn.wangstares.starveil.core.clamp
 import cn.wangstares.starveil.core.buildTitleFromPreset
 import cn.wangstares.starveil.core.sanitizeTitle
@@ -30,11 +36,12 @@ import cn.wangstares.starveil.model.ZoomStyle
 import kotlin.math.max
 import kotlin.math.min
 
-/** 源时间 → 成片时间（取第一个包含该源时间的片段，考虑变速与转场重叠）。 */
-fun sourceToTimeline(segments: List<Segment>, srcT: Double): Double? {
+/** 源时间 → 成片时间（指定素材里第一个包含该源时间的片段，考虑变速与转场重叠）。 */
+fun sourceToTimeline(segments: List<Segment>, srcT: Double, assetIndex: Int = 0): Double? {
     val layout = buildTimelineLayout(segments)
     for (sp in layout.spans) {
         val s = segments.getOrNull(sp.index) ?: continue
+        if (s.assetIndex != assetIndex) continue
         if (srcT >= s.start && srcT <= s.end) return sp.start + (srcT - s.start) / sp.speed
     }
     return null
@@ -181,7 +188,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
                 val nu = (seg.start + sourceDelta).coerceIn(0.0, seg.end - 0.2)
                 if (kotlin.math.abs(nu - seg.start) > 0.02) segs[idx] = seg.copy(start = nu)
             } else {
-                val maxEnd = max(seg.start + 0.2, p.asset.duration)
+                val maxEnd = max(seg.start + 0.2, assetDuration(p, seg.assetIndex))
                 val nu = (seg.start + sourceDelta).coerceIn(seg.start + 0.2, maxEnd)
                 if (kotlin.math.abs(nu - seg.end) > 0.02) segs[idx] = seg.copy(end = nu)
             }
@@ -258,6 +265,113 @@ class EditorState(val store: ProjectStore, initial: Project) {
 
     fun replaceCaptions(list: List<Caption>) {
         mutate { p -> p.copy(captions = list) }
+    }
+
+    /** 在全部字幕（含双语副行）里查找替换文字，返回替换次数。 */
+    fun replaceCaptionText(find: String, replace: String): Int {
+        val (next, count) = replaceCaptionTextCore(project.captions, find, replace)
+        if (count <= 0) return 0
+        mutate { p -> p.copy(captions = next) }
+        return count
+    }
+
+    /** 全部字幕整体平移 delta 秒，保持每条字幕时长并限制在成片范围内。 */
+    fun shiftCaptions(delta: Double): Boolean {
+        val (next, changed) = shiftCaptionsCore(project.captions, delta, duration)
+        if (!changed) return false
+        mutate { p -> p.copy(captions = next) }
+        return true
+    }
+
+    /** 复制当前选中的字幕 / 标题 / 片段，返回提示文案；没有可复制项返回 null。 */
+    fun duplicateSelection(): String? {
+        val p = project
+        val total = duration
+        val capId = selectedCaptionId
+        if (capId != null) {
+            val idx = p.captions.indexOfFirst { it.id == capId }
+            if (idx >= 0) {
+                val orig = p.captions[idx]
+                val dur = max(0.1, orig.end - orig.start)
+                val ns = duplicateStartAfter(orig.start, orig.end, total, 0.1)
+                var end = min(total, ns + dur)
+                if (end <= ns + 0.01) end = min(total, ns + 0.1)
+                val copy = orig.copy(id = Ids.new("cap"), start = ns, end = max(ns + 0.05, end))
+                mutate { cur ->
+                    val list = cur.captions.toMutableList()
+                    val at = list.indexOfFirst { it.id == capId }.let { if (it >= 0) it + 1 else list.size }
+                    list.add(at.coerceIn(0, list.size), copy)
+                    cur.copy(captions = list)
+                }
+                selectedCaptionId = copy.id
+                selectedTitleId = null
+                jumpTo(copy.start)
+                return "已复制字幕"
+            }
+        }
+        val titleId = selectedTitleId
+        if (titleId != null) {
+            val idx = p.titles.indexOfFirst { it.id == titleId }
+            if (idx >= 0) {
+                val orig = p.titles[idx]
+                val dur = max(0.2, orig.end - orig.start)
+                val ns = duplicateStartAfter(orig.start, orig.end, total, 0.2)
+                var end = min(total, ns + dur)
+                if (end <= ns + 0.01) end = min(total, ns + 0.2)
+                val copy = orig.copy(id = Ids.new("ttl"), start = ns, end = max(ns + 0.05, end))
+                mutate { cur ->
+                    val list = cur.titles.toMutableList()
+                    val at = list.indexOfFirst { it.id == titleId }.let { if (it >= 0) it + 1 else list.size }
+                    list.add(at.coerceIn(0, list.size), copy)
+                    cur.copy(titles = list)
+                }
+                selectedTitleId = copy.id
+                selectedCaptionId = null
+                val showAt = min(0.45, max(0.05, (copy.end - copy.start) * 0.35))
+                jumpTo(copy.start + showAt)
+                return "已复制标题"
+            }
+        }
+        val segId = selectedSegmentId
+        if (segId != null) {
+            val idx = p.segments.indexOfFirst { it.id == segId }
+            if (idx >= 0) {
+                val copy = p.segments[idx].copy(id = Ids.new("seg"))
+                mutate { cur ->
+                    val list = cur.segments.toMutableList()
+                    list.add(idx + 1, copy)
+                    cur.copy(segments = list)
+                }
+                selectedSegmentId = copy.id
+                val span = buildTimelineLayout(project.segments).spans.getOrNull(idx + 1)
+                if (span != null) jumpTo(span.start + min(0.02, span.duration * 0.5))
+                return "已复制片段"
+            }
+        }
+        return null
+    }
+
+    /** 把新导入的素材按顺序追加到同一工程的时间线末尾，并选中最后一段。 */
+    fun appendAssets(added: List<Asset>): Segment? {
+        if (added.isEmpty()) return null
+        var last: Segment? = null
+        mutate { p ->
+            var cur = p
+            for (a in added) {
+                val pair = appendAssetToProject(cur, a)
+                cur = pair.first
+                last = pair.second
+            }
+            cur
+        }
+        val seg = last ?: return null
+        selectedSegmentId = seg.id
+        selectedCaptionId = null
+        selectedTitleId = null
+        val idx = project.segments.indexOfFirst { it.id == seg.id }
+        val span = buildTimelineLayout(project.segments).spans.getOrNull(idx)
+        if (span != null) jumpTo(span.start + min(0.02, span.duration * 0.5))
+        return seg
     }
 
     /* ------------------------------ 标题图层 ------------------------------ */
@@ -398,6 +512,7 @@ class EditorState(val store: ProjectStore, initial: Project) {
             x = x.coerceIn(0.02, 0.98),
             y = y.coerceIn(0.02, 0.98),
             enabled = true,
+            assetIndex = hit.assetIndex,
         )
         mutate { p -> p.copy(clicks = (p.clicks + c).sortedBy { it.t }) }
         return true
@@ -416,9 +531,9 @@ class EditorState(val store: ProjectStore, initial: Project) {
         seekTo(time)
     }
 
-    /** 跳到某个源时间（第一个包含它的片段）。 */
-    fun jumpToSource(srcT: Double) {
-        val tl = sourceToTimeline(project.segments, srcT) ?: return
+    /** 跳到某个源时间（指定素材里第一个包含它的片段）。 */
+    fun jumpToSource(srcT: Double, assetIndex: Int = 0) {
+        val tl = sourceToTimeline(project.segments, srcT, assetIndex) ?: return
         jumpTo(tl)
     }
 }

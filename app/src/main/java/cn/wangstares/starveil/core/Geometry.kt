@@ -55,10 +55,10 @@ data class ZoomSession(
 
 data class ZoomSample(val z: Double, val fx: Double, val fy: Double)
 
-/** 把相邻点击合并为一次运镜会话。 */
-fun buildZoomSessions(clicks: List<ClickEvent>, style: ZoomStyle): List<ZoomSession> {
+/** 把相邻点击合并为一次运镜会话；多素材时只合并属于同一段素材的点击。 */
+fun buildZoomSessions(clicks: List<ClickEvent>, style: ZoomStyle, assetIndex: Int = 0): List<ZoomSession> {
     if (!style.enabled || style.mode == "push") return emptyList()
-    val enabled = clicks.filter { it.enabled }.sortedBy { it.t }
+    val enabled = clicks.filter { it.enabled && it.assetIndex == assetIndex }.sortedBy { it.t }
     if (enabled.isEmpty()) return emptyList()
     val e = easingOf(style.easing)
     val sessions = ArrayList<ZoomSession>()
@@ -94,8 +94,8 @@ fun buildZoomSessions(clicks: List<ClickEvent>, style: ZoomStyle): List<ZoomSess
 }
 
 /** 给定源时间，返回镜头倍率与焦点（0..1）。 */
-fun zoomAt(t: Double, clicks: List<ClickEvent>, style: ZoomStyle): ZoomSample =
-    zoomAt(t, clicks, style, t, 0.0)
+fun zoomAt(t: Double, clicks: List<ClickEvent>, style: ZoomStyle, assetIndex: Int = 0): ZoomSample =
+    zoomAt(t, clicks, style, t, 0.0, assetIndex)
 
 /**
  * 给定源时间与成片时间，返回镜头倍率与焦点（0..1）。
@@ -107,6 +107,7 @@ fun zoomAt(
     style: ZoomStyle,
     timelineT: Double,
     duration: Double,
+    assetIndex: Int = 0,
 ): ZoomSample {
     if (!style.enabled) return ZoomSample(1.0, 0.5, 0.5)
     if (style.mode == "push") {
@@ -117,7 +118,7 @@ fun zoomAt(
         return ZoomSample(1.0 + (peak - 1.0) * k, 0.5, 0.5)
     }
     val e = easingOf(style.easing)
-    for (s in buildZoomSessions(clicks, style)) {
+    for (s in buildZoomSessions(clicks, style, assetIndex)) {
         if (t < s.start || t > s.end) continue
         val zoomIn = smootherstep(s.start, s.start + e.zoomIn, t)
         val zoomOut = 1.0 - smootherstep(s.holdEnd, s.end, t)

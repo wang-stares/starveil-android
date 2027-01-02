@@ -15,6 +15,7 @@ import cn.wangstares.starveil.core.buildTimelineLayout
 import cn.wangstares.starveil.core.effectiveTransitionDuration
 import cn.wangstares.starveil.core.mixFrameCount
 import cn.wangstares.starveil.core.mixSample
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.model.Project
 import java.io.BufferedInputStream
@@ -48,13 +49,13 @@ object AudioMixPipeline {
     /**
      * 把工程原声（可选配乐）按时间线混成临时 M4A。
      * 支持片段变速保音高（WSOLA）、转场重叠交叉淡化、原声音量 0–200%、配乐循环与淡入淡出。
-     * @param sourceVideo 原视频文件（可能没有音轨）
+     * @param assetsDir 工程目录（里面按 asset.file 放各段视频素材，可有多段）
      * @param musicFile 工程目录里的配乐文件；没有配乐时传 null
      */
     fun buildMixedM4a(
         context: Context,
         project: Project,
-        sourceVideo: File,
+        assetsDir: File,
         musicFile: File?,
         outM4a: File,
         isCancelled: () -> Boolean,
@@ -64,10 +65,19 @@ object AudioMixPipeline {
         if (totalFrames <= 0L) throw IllegalStateException("时间线为空，无法导出音频")
         val workDir = File(context.cacheDir, "starveil_mix_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            var origPcm: StandardPcm? = null
-            if (!project.audioMute && project.asset.hasAudio) {
-                onStage("解码原声")
-                origPcm = decodeToStandardPcm(sourceVideo, workDir, "orig", isCancelled)
+            val origByAsset = HashMap<Int, StandardPcm>()
+            if (!project.audioMute) {
+                val assets = projectAssets(project)
+                val withAudio = assets.withIndex().filter { it.value.hasAudio }
+                for ((i, iv) in withAudio.withIndex()) {
+                    val assetIndex = iv.index
+                    val asset = iv.value
+                    val src = File(assetsDir, asset.file)
+                    if (!src.isFile) continue
+                    onStage(if (withAudio.size > 1) "解码原声 ${i + 1}/${withAudio.size}" else "解码原声")
+                    val pcm = decodeToStandardPcm(src, workDir, "orig$assetIndex", isCancelled) ?: continue
+                    if (pcm.frames > 0L) origByAsset[assetIndex] = pcm
+                }
             }
             var musicPcm: StandardPcm? = null
             if (musicFile != null) {
@@ -77,13 +87,13 @@ object AudioMixPipeline {
                     ?: throw IllegalStateException("配乐文件没有可用的音轨")
                 if (musicPcm.frames <= 0L) throw IllegalStateException("配乐文件时长无效，请换一首音乐")
             }
-            if ((origPcm == null || origPcm.frames <= 0L) && musicPcm == null) {
+            if (origByAsset.isEmpty() && musicPcm == null) {
                 throw IllegalStateException("工程没有可用的音轨（原声静音或无音轨，且没有配乐）")
             }
 
             val mixedPcm = File(workDir, "mixed.pcm")
             onStage("混合音轨")
-            buildMixPcm(project, origPcm, musicPcm, totalFrames, workDir, mixedPcm, isCancelled)
+            buildMixPcm(project, origByAsset, musicPcm, totalFrames, workDir, mixedPcm, isCancelled)
 
             onStage("编码 AAC 音轨")
             encodePcmToM4a(mixedPcm, totalFrames, outM4a, isCancelled)
@@ -355,19 +365,24 @@ object AudioMixPipeline {
     /** 为每个片段生成经过变速（可选 WSOLA）、原声音量与转场淡入淡出的 PCM 片段文件。 */
     private fun buildOriginalSpans(
         project: Project,
-        orig: StandardPcm,
+        origByAsset: Map<Int, StandardPcm>,
         workDir: File,
         isCancelled: () -> Boolean,
     ): List<SpanPcm> {
         val layout = buildTimelineLayout(project.segments)
         val gain = (project.originalVolume.coerceIn(0.0, 200.0)) / 100.0
         val result = ArrayList<SpanPcm>(layout.spans.size)
-        val reader = PcmSequential(orig.file, orig.frames)
+        val readers = HashMap<Int, PcmSequential>()
+        fun readerFor(idx: Int): PcmSequential? {
+            val pcm = origByAsset[idx] ?: return null
+            return readers.getOrPut(idx) { PcmSequential(pcm.file, pcm.frames) }
+        }
         val pair = ShortArray(2)
         try {
             for ((i, sp) in layout.spans.withIndex()) {
                 if (isCancelled()) throw ExportCancelled()
                 val seg = project.segments[sp.index]
+                val reader = readerFor(seg.assetIndex) ?: continue
                 val outFrames = (sp.duration * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
                 if (outFrames <= 0L) continue
                 val startFrame = (sp.start * MIX_SAMPLE_RATE).roundToLong().coerceAtLeast(0L)
@@ -398,7 +413,7 @@ object AudioMixPipeline {
                 result.add(SpanPcm(sp.index, startFrame, startFrame + outFrames, outFrames, file))
             }
         } finally {
-            reader.close()
+            readers.values.forEach { runCatching { it.close() } }
         }
         return result
     }
@@ -560,19 +575,19 @@ object AudioMixPipeline {
 
     private fun buildMixPcm(
         project: Project,
-        orig: StandardPcm?,
+        origByAsset: Map<Int, StandardPcm>,
         music: StandardPcm?,
         totalFrames: Long,
         workDir: File,
         outFile: File,
         isCancelled: () -> Boolean,
     ) {
-        val useOrig = !project.audioMute && orig != null && orig.frames > 0L
+        val useOrig = !project.audioMute && origByAsset.values.any { it.frames > 0L }
         val useMusic = music != null && music.frames > 0L
         val musicVol = project.music?.volume ?: 80.0
         val musicFadeIn = ((project.music?.fadeIn ?: 0.0).coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
         val musicFadeOut = ((project.music?.fadeOut ?: 0.0).coerceAtLeast(0.0) * MIX_SAMPLE_RATE).roundToLong()
-        val spans = if (useOrig) buildOriginalSpans(project, orig!!, workDir, isCancelled) else emptyList()
+        val spans = if (useOrig) buildOriginalSpans(project, origByAsset, workDir, isCancelled) else emptyList()
         val musicSrc = if (useMusic) PcmSequential(music!!.file, music.frames) else null
         val active = ArrayList<Pair<SpanPcm, PcmSequential>>()
         var nextSpan = 0

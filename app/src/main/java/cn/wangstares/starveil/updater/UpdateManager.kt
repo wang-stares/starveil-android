@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -139,6 +143,15 @@ class UpdateManager(private val app: Application) {
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_LAST_AUTO_CHECK, 0L) < AUTO_CHECK_INTERVAL_MS) return
         prefs.edit().putLong(KEY_LAST_AUTO_CHECK, now).apply()
+        check(manual = false)
+    }
+
+    /** 进入设置「关于与更新」页时调用：绕过 30 分钟节流立即重查；正在下载/校验或已有就绪安装包时不打扰。 */
+    fun checkOnAboutEnter() {
+        val st = _state.value
+        if (st.phase == UpdatePhase.CHECKING || st.phase == UpdatePhase.DOWNLOADING ||
+            st.phase == UpdatePhase.VERIFYING || st.phase == UpdatePhase.READY
+        ) return
         check(manual = false)
     }
 
@@ -371,23 +384,116 @@ class UpdateManager(private val app: Application) {
 
     /* ============================ 检查更新 ============================ */
 
-    private fun fetchLatest(): ReleaseInfo {
-        var lastMessage: String? = null
-        for (url in updateApiUrls()) {
-            try {
-                return fetchLatestFrom(url)
-            } catch (e: Exception) {
-                val msg = friendlyError(e)
-                if (lastMessage == null || msg.isNotBlank()) lastMessage = msg
+    private suspend fun fetchLatest(): ReleaseInfo {
+        // 与桌面端 v0.21.4 对齐：Releases 列表 + latest 多线路并发，限时 6 秒，只取 0.x 正式版最高。
+        val results: List<Result<ReleaseInfo?>> = withTimeoutOrNull(6_000L) {
+            coroutineScope {
+                val latestJobs = updateApiUrls().map { url ->
+                    async(Dispatchers.IO) { runCatching { fetchLatestFrom(url) as ReleaseInfo? } }
+                }
+                val listJobs = updateReleaseListUrls().map { url ->
+                    async(Dispatchers.IO) { runCatching { fetchReleaseListFrom(url) } }
+                }
+                (latestJobs + listJobs).awaitAll()
+            }
+        } ?: emptyList()
+
+        val infos = results.mapNotNull { it.getOrNull() }
+        val best = mergeReleaseCandidates(infos)
+        if (best != null && best.available) return best
+        if (best == null) {
+            val message = results.mapNotNull { it.exceptionOrNull() }
+                .map { friendlyError(it) }
+                .firstOrNull { it.isNotBlank() }
+            throw IllegalStateException(message ?: "检查更新超时，请稍后重试")
+        }
+        // 接口显示已是最新：再交叉校验仓库 CHANGELOG.md 与 releases.atom，避免接口延迟或缓存导致漏更。
+        return probeReleaseSignals(best)
+    }
+
+    /** 弱信号补查：仅当 CHANGELOG / releases.atom 出现比接口更高且比当前更新的 0.x 版本时才补查 tag 或按命名规律合成。 */
+    private suspend fun probeReleaseSignals(base: ReleaseInfo): ReleaseInfo {
+        val nonce = System.currentTimeMillis()
+        val docs: List<Result<String>> = withTimeoutOrNull(4_500L) {
+            coroutineScope {
+                val changelogJobs = updateChangelogUrls(nonce).map { url ->
+                    async(Dispatchers.IO) { runCatching { fetchText(url, connectMs = 3_000, readMs = 3_500) } }
+                }
+                val atomJobs = updateAtomUrls(nonce).map { url ->
+                    async(Dispatchers.IO) { runCatching { fetchText(url, connectMs = 3_000, readMs = 3_500) } }
+                }
+                (changelogJobs + atomJobs).awaitAll()
+            }
+        } ?: return base
+        val half = docs.size / 2
+        val changelog = docs.take(half).firstNotNullOfOrNull { it.getOrNull() }
+        val atom = docs.drop(half).firstNotNullOfOrNull { it.getOrNull() }
+        val signal = signalVersion(changelog, atom) ?: return base
+        if (!isNewerVersion(signal, base.latestVersion)) return base
+        if (!isNewerVersion(signal, BuildConfig.VERSION_NAME)) return base
+
+        val tagResult: Result<ReleaseInfo>? = withTimeoutOrNull(3_200L) {
+            coroutineScope {
+                updateTagUrls(signal).map { url ->
+                    async(Dispatchers.IO) { runCatching { fetchLatestFrom(url) } }
+                }.awaitAll().firstOrNull { it.isSuccess }
             }
         }
-        throw IllegalStateException(lastMessage ?: "网络连接失败，请检查网络后重试")
+        val fromTag = tagResult?.getOrNull()
+        if (fromTag != null && fromTag.latestVersion == normalizeVersion(signal)) return fromTag
+        return synthesizeReleaseInfo(signal, BuildConfig.VERSION_NAME)
+    }
+
+    private fun fetchReleaseListFrom(apiUrl: String): ReleaseInfo? {
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = 7_000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "StarVeil-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code != 200) throw IllegalStateException("检查更新失败（HTTP $code）")
+            if (isHtmlContentType(conn.contentType)) throw IllegalStateException("更新接口返回了网页而不是版本信息")
+            return parseReleasesListJson(body, BuildConfig.VERSION_NAME)
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: IOException) {
+            throw IllegalStateException("网络连接失败，请检查网络后重试", e)
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun fetchText(url: String, connectMs: Int = 3_000, readMs: Int = 4_000): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectMs
+            readTimeout = readMs
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "StarVeil-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            if (isHtmlContentType(conn.contentType)) throw IllegalStateException("返回了网页而不是更新记录")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            runCatching { conn.disconnect() }
+        }
     }
 
     private fun fetchLatestFrom(apiUrl: String): ReleaseInfo {
         val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 6_000
-            readTimeout = 10_000
+            connectTimeout = 5_000
+            readTimeout = 7_000
             requestMethod = "GET"
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "StarVeil-Android/${BuildConfig.VERSION_NAME}")
@@ -753,7 +859,7 @@ class UpdateManager(private val app: Application) {
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    private fun friendlyError(e: Exception): String = when (e) {
+    private fun friendlyError(e: Throwable): String = when (e) {
         is IllegalStateException -> e.message ?: "更新失败"
         is IllegalArgumentException -> e.message ?: "更新参数无效"
         is java.net.SocketTimeoutException -> "连接超时"

@@ -55,6 +55,8 @@ import cn.wangstares.starveil.core.TITLE_SPOTS
 import cn.wangstares.starveil.core.TRANSITIONS
 import cn.wangstares.starveil.core.UserPresets
 import cn.wangstares.starveil.core.applyTitlePresetStyle
+import cn.wangstares.starveil.core.assetAt
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.buildZoomSessions
 import cn.wangstares.starveil.core.clipSpeed
 import cn.wangstares.starveil.core.cropForAspect
@@ -204,7 +206,7 @@ fun EditSheetContent(state: EditorState, toast: (String) -> Unit) {
         // ---------------- 片段变换（变速 / 裁剪 / 旋转 / 动画 / 转场） ----------------
         if (seg != null) {
             val speed = clipSpeed(seg)
-            val asset = p.asset
+            val asset = assetAt(p, seg.assetIndex)
             val sourceAspect = if (asset.height > 0) asset.width.toDouble() / asset.height.toDouble() else 16.0 / 9.0
             GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(12.dp), shape = RoundedCornerShape(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,7 +424,7 @@ fun EditSheetContent(state: EditorState, toast: (String) -> Unit) {
             )
         } else {
             p.clicks.forEachIndexed { i, c ->
-                val tl = sourceToTimeline(p.segments, c.t)
+                val tl = sourceToTimeline(p.segments, c.t, c.assetIndex)
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(StarColors.Panel)
                         .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
@@ -472,7 +474,7 @@ fun MotionSheetContent(
     toast: (String) -> Unit,
 ) {
     val z = state.project.zoom
-    val sessions = buildZoomSessions(state.project.clicks, z)
+    val sessions = projectAssets(state.project).indices.flatMap { buildZoomSessions(state.project.clicks, z, it) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 14.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp)) {
             SwitchRow(
@@ -603,7 +605,7 @@ fun MotionSheetContent(
             )
         } else {
             sessions.forEachIndexed { i, s ->
-                val startTl = sourceToTimeline(state.project.segments, s.start)
+                val startTl = sourceToTimeline(state.project.segments, s.start, s.clicks.firstOrNull()?.assetIndex ?: 0)
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(StarColors.Panel)
                         .border(1.dp, StarColors.Line, RoundedCornerShape(13.dp))
@@ -937,6 +939,8 @@ fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt
     val p = state.project
     val scene = p.scene
     var colorPicker by remember { mutableStateOf(false) }
+    var findText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
     val captionColors = listOf("#FFFFFF", "#EAF2FF", "#BBD3FF", "#8FB3FF", "#7CE0C3", "#FFC97A")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -947,6 +951,42 @@ fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt
             Spacer(Modifier.weight(1f))
             SmallChip("导入 SRT", onClick = onImportSrt)
             SmallChip("导出 SRT", onClick = { if (p.captions.isEmpty()) toast("还没有字幕可以导出") else onExportSrt() })
+        }
+        if (p.captions.isNotEmpty()) {
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(10.dp), shape = RoundedCornerShape(14.dp)) {
+                Text("批量处理", color = StarColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CaptionBatchField(findText, "查找文字", Modifier.weight(1f)) { if (it.length <= 40) findText = it }
+                    CaptionBatchField(replaceText, "替换为（可留空）", Modifier.weight(1f)) { if (it.length <= 40) replaceText = it }
+                    SmallChip("全部替换") {
+                        if (findText.isEmpty()) {
+                            toast("先填要查找的文字")
+                        } else {
+                            val count = state.replaceCaptionText(findText, replaceText)
+                            toast(if (count > 0) "已替换 $count 处文字" else "没有找到「$findText」")
+                            if (count > 0) findText = ""
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("全部字幕整体平移", color = StarColors.TextMuted, fontSize = 10.5.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SmallChip("−1s") {
+                        toast(if (state.shiftCaptions(-1.0)) "全部字幕已前移 1 秒" else "已到开头，无法继续前移")
+                    }
+                    SmallChip("−0.1s") {
+                        toast(if (state.shiftCaptions(-0.1)) "全部字幕已前移 0.1 秒" else "已到开头，无法继续前移")
+                    }
+                    SmallChip("+0.1s") {
+                        toast(if (state.shiftCaptions(0.1)) "全部字幕已后移 0.1 秒" else "已到结尾，无法继续后移")
+                    }
+                    SmallChip("+1s") {
+                        toast(if (state.shiftCaptions(1.0)) "全部字幕已后移 1 秒" else "已到结尾，无法继续后移")
+                    }
+                }
+            }
         }
         if (p.captions.isEmpty()) {
             GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp), shape = RoundedCornerShape(16.dp)) {
@@ -1071,6 +1111,29 @@ fun CaptionSheetContent(state: EditorState, onImportSrt: () -> Unit, onExportSrt
                 colorPicker = false
                 toast("字幕颜色已改为 $hex")
             },
+        )
+    }
+}
+
+@Composable
+private fun CaptionBatchField(value: String, placeholder: String, modifier: Modifier = Modifier, onValueChange: (String) -> Unit) {
+    Box(
+        modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color(0xFFF6F8FB))
+            .border(1.dp, StarColors.Line, RoundedCornerShape(9.dp))
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) Text(placeholder, color = StarColors.TextMuted, fontSize = 10.5.sp, maxLines = 1)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = StarColors.TextPrimary, fontSize = 11.5.sp),
+            cursorBrush = SolidColor(StarColors.Violet400),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

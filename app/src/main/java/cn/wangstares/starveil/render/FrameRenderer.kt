@@ -16,6 +16,8 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import cn.wangstares.starveil.core.ColorGrade
 import cn.wangstares.starveil.core.StageLayout
+import cn.wangstares.starveil.core.clampAssetIndex
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.TimelineHit
 import cn.wangstares.starveil.core.TransitionState
 import cn.wangstares.starveil.core.VisibleRect
@@ -31,6 +33,7 @@ import cn.wangstares.starveil.core.titleAnimState
 import cn.wangstares.starveil.core.timelineDuration
 import cn.wangstares.starveil.core.visibleRect
 import cn.wangstares.starveil.core.zoomAt
+import cn.wangstares.starveil.model.Asset
 import cn.wangstares.starveil.model.ClickEvent
 import cn.wangstares.starveil.model.Project
 import cn.wangstares.starveil.model.Scene
@@ -59,8 +62,6 @@ class FrameRenderer(
 ) {
 
     private val scene: Scene = project.scene
-    val layout: StageLayout
-    private val bg: Bitmap
     private val contentPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val gradePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorGrade.matrix(scene)?.let { ColorMatrixColorFilter(ColorMatrix(it)) }
@@ -80,38 +81,59 @@ class FrameRenderer(
     private var noiseTile: Bitmap? = null
     private val noiseMatrix = Matrix()
     private val noiseTileSize = max(width, height).coerceIn(512, 1920)
-    private val clipPath = Path()
     private val srcRect = RectF()
     private val dstRect = RectF()
     private val matrix = Matrix()
-    private val srcAspect: Double
+    private val bgImage: Bitmap? = loadBackgroundImage()
 
-    init {
-        val sw = project.asset.width.coerceAtLeast(16)
-        val sh = project.asset.height.coerceAtLeast(16)
-        srcAspect = sw.toDouble() / sh.toDouble()
-        layout = computeLayout(width, height, scene, srcAspect)
-        bg = buildBackground(width, height, scene)
-        drawBackgroundImage(Canvas(bg))
+    private data class AssetStage(
+        val asset: Asset,
+        val aspect: Double,
+        val layout: StageLayout,
+        val bg: Bitmap,
+        val clipPath: Path,
+    )
+
+    // 多素材工程里不同素材可能有不同宽高比：背景、样机底图与圆角裁剪按素材下标分别缓存（与桌面 v0.18.7 一致）
+    private val stages = HashMap<Int, AssetStage>()
+
+    private fun loadBackgroundImage(): Bitmap? {
+        val name = scene.bgImage.trim()
+        val dir = bgDir ?: return null
+        if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) return null
+        val img = runCatching { BitmapFactory.decodeFile(File(dir, name).absolutePath) }.getOrNull() ?: return null
+        if (img.width <= 0 || img.height <= 0) {
+            img.recycle()
+            return null
+        }
+        return img
+    }
+
+    private fun stageFor(assetIndex: Int): AssetStage {
+        val assets = projectAssets(project)
+        val idx = clampAssetIndex(assetIndex, assets)
+        stages[idx]?.let { return it }
+        val asset = assets.getOrElse(idx) { project.asset }
+        val sw = asset.width.coerceAtLeast(16)
+        val sh = asset.height.coerceAtLeast(16)
+        val aspect = sw.toDouble() / sh.toDouble()
+        val l = computeLayout(width, height, scene, aspect)
+        val bg = buildBackground(width, height, scene)
+        bgImage?.let { drawBackgroundImage(Canvas(bg), it) }
         val baseCanvas = Canvas(bg)
-        drawShadow(baseCanvas, layout)
-        drawFrameBack(baseCanvas, layout)
-        clipPath.addRoundRect(
-            RectF(layout.x.toFloat(), layout.y.toFloat(), (layout.x + layout.w).toFloat(), (layout.y + layout.h).toFloat()),
-            layout.radius.toFloat(), layout.radius.toFloat(), Path.Direction.CW
-        )
+        drawShadow(baseCanvas, l)
+        drawFrameBack(baseCanvas, l)
+        val path = Path().apply {
+            addRoundRect(
+                RectF(l.x.toFloat(), l.y.toFloat(), (l.x + l.w).toFloat(), (l.y + l.h).toFloat()),
+                l.radius.toFloat(), l.radius.toFloat(), Path.Direction.CW
+            )
+        }
+        return AssetStage(asset, aspect, l, bg, path).also { stages[idx] = it }
     }
 
     /** 自定义背景图片：等比铺满画布（cover）并居中裁切，与桌面预览 / 导出规则一致。 */
-    private fun drawBackgroundImage(canvas: Canvas) {
-        val name = scene.bgImage.trim()
-        val dir = bgDir ?: return
-        if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) return
-        val img = runCatching { BitmapFactory.decodeFile(File(dir, name).absolutePath) }.getOrNull() ?: return
-        if (img.width <= 0 || img.height <= 0) {
-            img.recycle()
-            return
-        }
+    private fun drawBackgroundImage(canvas: Canvas, img: Bitmap) {
         val scale = max(width.toFloat() / img.width, height.toFloat() / img.height)
         val cropW = (width / scale).coerceAtMost(img.width.toFloat())
         val cropH = (height / scale).coerceAtMost(img.height.toFloat())
@@ -123,7 +145,6 @@ class FrameRenderer(
         matrix.reset()
         matrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.FILL)
         canvas.drawBitmap(img, matrix, paint)
-        img.recycle()
     }
 
     /** 兼容旧调用：单片段渲染（无转场、无动画）。 */
@@ -134,7 +155,7 @@ class FrameRenderer(
             render(canvas, timelineT, emptyList(), null)
             return
         }
-        val hit = TimelineHit(idx, srcT, srcT - seg.start, seg.id, srcT - seg.start, null)
+        val hit = TimelineHit(idx, srcT, srcT - seg.start, seg.id, srcT - seg.start, null, maxOf(0, seg.assetIndex))
         render(canvas, timelineT, listOf(ClipInput(hit, source)), null)
     }
 
@@ -142,7 +163,7 @@ class FrameRenderer(
      * 合成一帧：背景 + 片段图层（转场中叠加 prev/next）+ 字幕。
      */
     fun render(canvas: Canvas, timelineT: Double, clips: List<ClipInput>, transition: TransitionState?) {
-        canvas.drawBitmap(bg, 0f, 0f, null)
+        canvas.drawBitmap(stageFor(clips.lastOrNull()?.hit?.assetIndex ?: 0).bg, 0f, 0f, null)
         val w = width.toFloat()
         val h = height.toFloat()
         if (transition != null && clips.size >= 2) {
@@ -204,14 +225,15 @@ class FrameRenderer(
 
     /** 渲染单个片段图层：底图（背景+阴影+背框）+ 裁剪/旋转/动画后的画面 + 质感 + 涟漪 + 描边 + 前框。 */
     private fun renderClipLayer(canvas: Canvas, clip: ClipInput, timelineT: Double) {
-        canvas.drawBitmap(bg, 0f, 0f, null)
-        val l = layout
         val seg = project.segments.getOrNull(clip.hit.index) ?: return
         val hit = clip.hit
+        val st = stageFor(hit.assetIndex)
+        canvas.drawBitmap(st.bg, 0f, 0f, null)
+        val l = st.layout
         val source = clip.source
         val anim = animationAt(seg, hit.localOut, width.toDouble(), height.toDouble())
         val alphaAnim = clamp(anim.alpha, 0.0, 1.0)
-        val sample = zoomAt(hit.sourceT, project.clicks, project.zoom, timelineT, timelineDuration(project))
+        val sample = zoomAt(hit.sourceT, project.clicks, project.zoom, timelineT, timelineDuration(project), hit.assetIndex)
         val vis = visibleRect(sample)
         val crop = sanitizeCrop(seg.crop)
         val eff = effectiveSourceRect(crop, vis)
@@ -220,8 +242,8 @@ class FrameRenderer(
         val y = l.y
         val cw = l.w
         val ch = l.h
-        val sw = project.asset.width.coerceAtLeast(16).toDouble()
-        val sh = project.asset.height.coerceAtLeast(16).toDouble()
+        val sw = st.asset.width.coerceAtLeast(16).toDouble()
+        val sh = st.asset.height.coerceAtLeast(16).toDouble()
         val cropAspect = maxOf(1.0, eff.w * sw) / maxOf(1.0, eff.h * sh)
         var vw = cw
         var vh = cw / cropAspect
@@ -244,7 +266,7 @@ class FrameRenderer(
             )
         }
         canvas.save()
-        canvas.clipPath(clipPath)
+        canvas.clipPath(st.clipPath)
         // 深色底衬（裁剪比例与画布不一致时露出的部分）
         shapePaint.shader = null
         shapePaint.style = Paint.Style.FILL
@@ -280,9 +302,9 @@ class FrameRenderer(
         }
 
         // 画面质感与点击涟漪跟随动画 / 裁剪 / 旋转
-        drawContentEffects(canvas, hit.sourceT, eff, l)
+        drawContentEffects(canvas, hit.sourceT, eff, l, hit.assetIndex)
         if (scene.showClicks && source != null) {
-            drawRipples(canvas, hit.sourceT, eff, l, vx, vy, vw, vh, cx, cy, seg.rotation, rotScale)
+            drawRipples(canvas, hit.sourceT, eff, l, hit.assetIndex, vx, vy, vw, vh, cx, cy, seg.rotation, rotScale)
         }
         canvas.restore()
         canvas.restore()
@@ -295,7 +317,7 @@ class FrameRenderer(
         shapePaint.strokeWidth = max(1f, width * 0.0012f)
         shapePaint.color = Color.argb((0x1A * alphaAnim).roundToInt().coerceIn(0, 255), 255, 255, 255)
         shapePaint.alpha = 255
-        canvas.drawPath(clipPath, shapePaint)
+        canvas.drawPath(st.clipPath, shapePaint)
 
         // 手机灵动岛与 Home 指示条
         drawFrameFront(canvas, l)
@@ -303,7 +325,7 @@ class FrameRenderer(
 
     /* ------------------------------ 镜头质感 ------------------------------ */
 
-    private fun drawContentEffects(canvas: Canvas, srcT: Double, vis: VisibleRect, l: StageLayout) {
+    private fun drawContentEffects(canvas: Canvas, srcT: Double, vis: VisibleRect, l: StageLayout, currentAssetIndex: Int = 0) {
         val x = l.x.toFloat()
         val y = l.y.toFloat()
         val w = l.w.toFloat()
@@ -334,7 +356,7 @@ class FrameRenderer(
         }
 
         if (scene.spotlight > 0.5) {
-            val spot = activeSpotlight(srcT, vis)
+            val spot = activeSpotlight(srcT, vis, currentAssetIndex)
             if (spot != null) {
                 val (nx, ny, fade) = spot
                 val strength = scene.spotlight / 100.0 * 0.68 * fade
@@ -391,11 +413,11 @@ class FrameRenderer(
 
     private data class Spot(val nx: Float, val ny: Float, val fade: Double)
 
-    private fun activeSpotlight(srcT: Double, vis: VisibleRect): Spot? {
+    private fun activeSpotlight(srcT: Double, vis: VisibleRect, assetIndex: Int): Spot? {
         var best: ClickEvent? = null
         var bestDt = 0.0
         for (c in project.clicks) {
-            if (!c.enabled) continue
+            if (!c.enabled || c.assetIndex != assetIndex) continue
             val dt = srcT - c.t
             if (dt < 0.0 || dt > 1.2) continue
             if (best == null || c.t > best.t) {
@@ -572,6 +594,7 @@ class FrameRenderer(
         srcT: Double,
         eff: VisibleRect,
         l: StageLayout,
+        assetIndex: Int,
         vx: Double,
         vy: Double,
         vw: Double,
@@ -586,7 +609,7 @@ class FrameRenderer(
         val cosR = kotlin.math.cos(rad)
         val sinR = kotlin.math.sin(rad)
         for (c in project.clicks) {
-            if (!c.enabled) continue
+            if (!c.enabled || c.assetIndex != assetIndex) continue
             val dt = srcT - c.t
             if (dt < 0.0 || dt > 0.72) continue
             val nx = (c.x - eff.x) / max(1e-4, eff.w)

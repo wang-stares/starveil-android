@@ -20,8 +20,11 @@ import cn.wangstares.starveil.core.ProjectStore
 import cn.wangstares.starveil.core.TimelineHit
 import cn.wangstares.starveil.core.TransitionState
 import cn.wangstares.starveil.core.activeFrameSpans
+import cn.wangstares.starveil.core.assetAt
+import cn.wangstares.starveil.core.assetHasAudio
 import cn.wangstares.starveil.core.buildFrameLayout
 import cn.wangstares.starveil.core.canvasSize
+import cn.wangstares.starveil.core.projectAssets
 import cn.wangstares.starveil.core.FPS_MAX
 import cn.wangstares.starveil.core.FPS_MIN
 import cn.wangstares.starveil.core.capFpsToHardware
@@ -105,15 +108,25 @@ object Exporter {
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportResult = withContext(Dispatchers.Default) {
-        val source = store.videoFile(project)
-        require(source.isFile) { "找不到工程素材文件，可能已被移动或删除" }
+        val assets = projectAssets(project)
+        val projectDir = store.dirOf(project.id)
+        for (a in assets) {
+            require(File(projectDir, a.file).isFile) { "找不到工程素材文件（${a.name.ifBlank { a.file }}），可能已被移动或删除" }
+        }
+        require(assets.isNotEmpty()) { "工程没有可用素材" }
         val stamp = System.currentTimeMillis()
         val safeName = project.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "星幕成片" }
         if (options.format == "m4a") {
-            exportAudioOnly(context, store, project, source, safeName, stamp, onProgress, isCancelled)
+            exportAudioOnly(context, store, project, projectDir, safeName, stamp, onProgress, isCancelled)
         } else {
-            exportVideo(context, store, project, source, options, safeName, stamp, onProgress, isCancelled)
+            exportVideo(context, store, project, projectDir, options, safeName, stamp, onProgress, isCancelled)
         }
+    }
+
+    /** 配乐，或多素材，或原声带变速 / 转场淡化 / 音量改动时，统一走混音管线生成一条完整 AAC 音轨。 */
+    private fun needsMixedAudio(project: Project): Boolean {
+        if (project.audioMute || !assetHasAudio(project)) return false
+        return projectAssets(project).size > 1 || needsOriginalAudioMix(project)
     }
 
     /* ------------------------------ 仅音频 ------------------------------ */
@@ -122,14 +135,15 @@ object Exporter {
         context: Context,
         store: ProjectStore,
         project: Project,
-        source: File,
+        projectDir: File,
         name: String,
         stamp: Long,
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportResult {
+        val source = File(projectDir, project.asset.file)
         if (timelineDuration(project) <= 0.05) throw IllegalStateException("时间线为空，无法导出音频")
-        if (project.music != null || needsOriginalAudioMix(project)) {
+        if (project.music != null || needsMixedAudio(project)) {
             val musicFile = if (project.music != null) {
                 store.musicFile(project) ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
             } else null
@@ -139,7 +153,7 @@ object Exporter {
                 AudioMixPipeline.buildMixedM4a(
                     context = context,
                     project = project,
-                    sourceVideo = source,
+                    assetsDir = projectDir,
                     musicFile = musicFile,
                     outM4a = mixed,
                     isCancelled = isCancelled,
@@ -155,7 +169,7 @@ object Exporter {
             }
         }
         if (project.audioMute) throw IllegalStateException("工程已静音原声，且没有配乐，请先关闭「静音原声」或添加音乐再导出音频")
-        if (!project.asset.hasAudio) throw IllegalStateException("源视频没有音轨且没有配乐，无法只导出音频")
+        if (!project.asset.hasAudio || projectAssets(project).size > 1) throw IllegalStateException("源视频没有音轨且没有配乐，无法只导出音频")
         onProgress(Progress(5, "准备音轨"))
         val temp = File(context.cacheDir, "starveil_audio_$stamp.m4a")
         val extractor = MediaExtractor()
@@ -192,13 +206,15 @@ object Exporter {
         context: Context,
         store: ProjectStore,
         project: Project,
-        source: File,
+        projectDir: File,
         options: ExportOptions,
         name: String,
         stamp: Long,
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportResult {
+        val source = File(projectDir, project.asset.file)
+        val assets = projectAssets(project)
         val total = timelineDuration(project)
         if (total <= 0.05) throw IllegalStateException("时间线为空，请先在时间线上保留至少一段画面")
         val requestedFps = clampFps(options.fps)
@@ -247,7 +263,7 @@ object Exporter {
         var extractor: MediaExtractor? = null
         var mixedAudioFile: File? = null
         var mixedAudioCopy = false
-        var retriever: MediaMetadataRetriever? = null
+        val retrievers = HashMap<String, MediaMetadataRetriever>()
         val bufferInfo = MediaCodec.BufferInfo()
         var yuv: ByteArray? = null
 
@@ -287,8 +303,8 @@ object Exporter {
         try {
             muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             // 音轨先登记（格式固定），最后再写入采样
-            if (project.music != null || (!project.audioMute && project.asset.hasAudio && needsOriginalAudioMix(project))) {
-                // 有配乐，或原声带变速 / 转场淡化 / 音量改动：走混音管线生成一条 AAC 临时 M4A 再复用进成片
+            if (project.music != null || needsMixedAudio(project)) {
+                // 有配乐，或原声带变速 / 转场淡化 / 音量改动，或多素材：走混音管线生成一条 AAC 临时 M4A 再复用进成片
                 val musicFile = if (project.music != null) {
                     store.musicFile(project) ?: throw IllegalStateException("找不到工程配乐文件，请重新选择配乐")
                 } else null
@@ -298,7 +314,7 @@ object Exporter {
                 AudioMixPipeline.buildMixedM4a(
                     context = context,
                     project = project,
-                    sourceVideo = source,
+                    assetsDir = projectDir,
                     musicFile = musicFile,
                     outM4a = mixed,
                     isCancelled = isCancelled,
@@ -316,7 +332,7 @@ object Exporter {
                     throw IllegalStateException("混音结果没有生成可用音轨")
                 }
             } else {
-                val hasAudio = project.asset.hasAudio && !project.audioMute
+                val hasAudio = assetHasAudio(project) && !project.audioMute
                 if (hasAudio) {
                     val ex = MediaExtractor()
                     ex.setDataSource(source.absolutePath)
@@ -331,13 +347,21 @@ object Exporter {
                 }
             }
 
-            retriever = MediaMetadataRetriever().apply { setDataSource(source.absolutePath) }
+            fun retrieverFor(assetFile: String): MediaMetadataRetriever? {
+                retrievers[assetFile]?.let { return it }
+                val f = File(projectDir, assetFile)
+                if (!f.isFile) return null
+                val r = runCatching { MediaMetadataRetriever().apply { setDataSource(f.absolutePath) } }.getOrNull() ?: return null
+                retrievers[assetFile] = r
+                return r
+            }
 
             var frameIndex = 0L
             var lastPercent = -1
-            fun fetchFrameAt(srcT: Double): Bitmap? {
-                val timeUs = (srcT.coerceAtLeast(0.0) * 1_000_000.0).toLong()
-                val r = retriever!!
+            fun fetchFrameAt(hit: TimelineHit): Bitmap? {
+                val asset = assetAt(project, hit.assetIndex)
+                val r = retrieverFor(asset.file) ?: return null
+                val timeUs = (hit.sourceT.coerceAtLeast(0.0) * 1_000_000.0).toLong()
                 return retrieverFrame(r, timeUs)
             }
             for (fi in 0L until totalFrames) {
@@ -350,7 +374,7 @@ object Exporter {
                     frameHit(project.segments, frameSpans[si], fi, fps)
                 }
                 val bitmaps = ArrayList<Bitmap?>(hits.size)
-                for (hit in hits) bitmaps.add(fetchFrameAt(hit.sourceT))
+                for (hit in hits) bitmaps.add(fetchFrameAt(hit))
                 val clips = hits.mapIndexed { i, h -> ClipInput(h, bitmaps[i]) }
                 val transition: TransitionState? = if (hits.size == 2) {
                     val nextSpan = frameSpans[active[1]]
@@ -447,7 +471,8 @@ object Exporter {
             runCatching { codec.release() }
             runCatching { extractor?.release() }
             runCatching { mixedAudioFile?.delete() }
-            runCatching { retriever?.release() }
+            retrievers.values.forEach { runCatching { it.release() } }
+            retrievers.clear()
             outBitmap.recycle()
         }
     }

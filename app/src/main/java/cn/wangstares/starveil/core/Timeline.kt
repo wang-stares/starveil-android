@@ -188,6 +188,7 @@ data class TimelineHit(
     val segmentId: String,
     val localOut: Double = 0.0,
     val span: TimelineSpan? = null,
+    val assetIndex: Int = 0,
 )
 
 data class TransitionState(
@@ -204,7 +205,7 @@ private fun makeHit(segments: List<Segment>, span: TimelineSpan, t: Double): Tim
     val seg = segments[span.index]
     val localOut = clampNum(t - span.start, 0.0, span.duration)
     val sourceT = clampNum(span.sourceStart + localOut * span.speed, seg.start, seg.end)
-    return TimelineHit(span.index, sourceT, sourceT - seg.start, seg.id, localOut, span)
+    return TimelineHit(span.index, sourceT, sourceT - seg.start, seg.id, localOut, span, maxOf(0, seg.assetIndex))
 }
 
 /** 成片时间 → 当前活动片段（转场重叠时返回 prev/next 两段）。 */
@@ -259,15 +260,19 @@ fun timelineToSource(segments: List<Segment>, t: Double): TimelineHit? {
     return timelineHits(segments, t).hits.lastOrNull()
 }
 
-/** 源时间 → 成片时间（第一个包含该时间的片段）。 */
-fun sourceToTimeline(project: Project, sourceT: Double): Double? {
-    val spans = buildTimelineLayout(project.segments).spans
+/** 源时间 → 成片时间（指定素材里第一个包含该源时间的片段；单素材默认 0）。 */
+fun sourceToTimeline(segments: List<Segment>, sourceT: Double, assetIndex: Int = 0): Double? {
+    val spans = buildTimelineLayout(segments).spans
     for (sp in spans) {
-        val seg = project.segments[sp.index]
+        val seg = segments[sp.index]
+        if (seg.assetIndex != assetIndex) continue
         if (sourceT >= seg.start && sourceT <= seg.end) return sp.start + (sourceT - seg.start) / sp.speed
     }
     return null
 }
+
+fun sourceToTimeline(project: Project, sourceT: Double, assetIndex: Int = 0): Double? =
+    sourceToTimeline(project.segments, sourceT, assetIndex)
 
 fun timelineStarts(segments: List<Segment>): List<Double> =
     buildTimelineLayout(segments).spans.map { it.start }

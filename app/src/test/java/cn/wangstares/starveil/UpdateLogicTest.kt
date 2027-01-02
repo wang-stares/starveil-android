@@ -1,5 +1,16 @@
 package cn.wangstares.starveil
 
+import cn.wangstares.starveil.updater.ANDROID_APK_ASSET_NAME
+import cn.wangstares.starveil.updater.highestAtomVersion
+import cn.wangstares.starveil.updater.highestChangelogVersion
+import cn.wangstares.starveil.updater.mergeReleaseCandidates
+import cn.wangstares.starveil.updater.parseReleasesListJson
+import cn.wangstares.starveil.updater.signalVersion
+import cn.wangstares.starveil.updater.synthesizeReleaseInfo
+import cn.wangstares.starveil.updater.updateAtomUrls
+import cn.wangstares.starveil.updater.updateChangelogUrls
+import cn.wangstares.starveil.updater.updateReleaseListUrls
+import cn.wangstares.starveil.updater.updateTagUrls
 import cn.wangstares.starveil.updater.GhAsset
 import cn.wangstares.starveil.updater.UPDATE_MIRRORS
 import cn.wangstares.starveil.updater.buildSources
@@ -173,4 +184,82 @@ class UpdateLogicTest {
         assertFalse(isHtmlContentType(null))
     }
 
+    @Test
+    fun releaseListIgnoresPrereleaseDraftAndOneX() {
+        val list = """
+            [
+              {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"starveil-android-debug.apk","browser_download_url":"https://github.com/wang-stares/starveil-android/releases/download/v1.0.0/starveil-android-debug.apk"}]},
+              {"tag_name":"v0.18.0","draft":false,"prerelease":true,"assets":[]},
+              {"tag_name":"v0.17.0","draft":false,"prerelease":false,"assets":[{"name":"starveil-android-debug.apk","browser_download_url":"https://github.com/wang-stares/starveil-android/releases/download/v0.17.0/starveil-android-debug.apk"}]},
+              {"tag_name":"v0.16.0","draft":true,"prerelease":false,"assets":[{"name":"starveil-android-debug.apk","browser_download_url":"https://github.com/wang-stares/starveil-android/releases/download/v0.16.0/starveil-android-debug.apk"}]}
+            ]
+        """.trimIndent()
+        val info = parseReleasesListJson(list, "0.16.0")
+        assertNotNull(info)
+        assertEquals("0.17.0", info!!.latestVersion)
+        assertTrue(info.available)
+        assertEquals(ANDROID_APK_ASSET_NAME, info.asset?.name)
+        assertNull(parseReleasesListJson("""[{"tag_name":"v1.2.0","assets":[]},{"tag_name":"v0.18.0","prerelease":true,"assets":[]}]""", "0.16.0"))
+    }
+
+    @Test
+    fun mergeCandidatesPicksHighestStableWithAsset() {
+        val low = parseReleaseJson(sample, "0.4.0")
+        val high = synthesizeReleaseInfo("0.7.0", "0.4.0")
+        val oneX = synthesizeReleaseInfo("1.0.0", "0.4.0")
+        val merged = mergeReleaseCandidates(listOf(low, oneX, high))
+        assertEquals("0.7.0", merged?.latestVersion)
+        assertEquals("0.7.0", mergeReleaseCandidates(listOf(oneX, high, low))?.latestVersion)
+        assertNull(mergeReleaseCandidates(listOf(oneX)))
+        assertNull(mergeReleaseCandidates(emptyList()))
+    }
+
+    @Test
+    fun weakSignalsCrossCheckChangelogAndAtom() {
+        val changelog = """
+            # 更新记录
+            ## v0.18.0 · 新功能
+            ## v0.17.0 · 修复
+            ## v1.0.0 · 不采纳
+        """.trimIndent()
+        assertEquals("0.18.0", highestChangelogVersion(changelog))
+        val atom = """
+            <feed>
+              <entry><link href="https://github.com/wang-stares/starveil-android/releases/tag/v0.16.0" /></entry>
+              <entry><link href="https://github.com/wang-stares/starveil-android/releases/tag/v0.19.0" /></entry>
+              <entry><link href="https://github.com/wang-stares/starveil-android/releases/tag/v0.19.1-beta.1" /></entry>
+            </feed>
+        """.trimIndent()
+        assertEquals("0.19.0", highestAtomVersion(atom))
+        assertEquals("0.19.0", signalVersion(changelog, atom))
+        assertEquals("0.18.0", signalVersion(changelog, null))
+        assertNull(signalVersion("没有版本", "没有链接"))
+    }
+
+    @Test
+    fun synthesizedReleaseUsesOfficialDownloadPrefixAndAllowedSources() {
+        val info = synthesizeReleaseInfo("v0.17.0", "0.16.0")
+        assertTrue(info.available)
+        assertEquals("0.17.0", info.latestVersion)
+        assertEquals(ANDROID_APK_ASSET_NAME, info.asset?.name)
+        assertEquals(
+            "https://github.com/wang-stares/starveil-android/releases/download/v0.17.0/starveil-android-debug.apk",
+            info.asset?.url,
+        )
+        assertTrue(info.sources.isNotEmpty())
+        assertTrue(info.sources.all { isAllowedSourceUrl(it.url) })
+        assertEquals("https://github.com/wang-stares/starveil-android/releases/tag/v0.17.0", info.releaseUrl)
+        assertFalse(synthesizeReleaseInfo("0.16.0", "0.16.0").available)
+    }
+
+    @Test
+    fun updateEndpointsCoverListTagChangelogAndAtom() {
+        assertTrue(updateReleaseListUrls().all { it.contains("/releases?per_page=20") })
+        assertTrue(updateTagUrls("0.17.0").all { it.endsWith("/releases/tags/v0.17.0") })
+        val logs = updateChangelogUrls(123456L)
+        assertTrue(logs.all { it.contains("?t=123456") })
+        assertTrue(logs.none { it.contains("@main") })
+        val atoms = updateAtomUrls(123456L)
+        assertTrue(atoms.all { it.contains("/releases.atom?t=123456") })
+    }
 }

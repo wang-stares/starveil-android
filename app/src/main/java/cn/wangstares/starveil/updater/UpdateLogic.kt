@@ -14,6 +14,10 @@ const val UPDATE_RELEASE_DOWNLOAD_PREFIX =
     "https://github.com/wang-stares/starveil-android/releases/download/"
 const val UPDATE_REPO_URL = "https://github.com/wang-stares/starveil-android"
 const val UPDATE_CHUNK_BYTES = 1024 * 1024
+const val ANDROID_APK_ASSET_NAME = "starveil-android-debug.apk"
+const val UPDATE_RELEASES_LIST_URL = "https://api.github.com/repos/wang-stares/starveil-android/releases?per_page=20"
+const val UPDATE_CHANGELOG_URL = "https://raw.githubusercontent.com/wang-stares/starveil-android/main/CHANGELOG.md"
+const val UPDATE_ATOM_URL = "https://github.com/wang-stares/starveil-android/releases.atom"
 
 /** 检查更新接口的备用前缀：直连失败时通过加速线路读取同一份 GitHub Release JSON。 */
 val UPDATE_API_FALLBACK_PREFIXES: List<String> = listOf(
@@ -22,6 +26,24 @@ val UPDATE_API_FALLBACK_PREFIXES: List<String> = listOf(
 )
 
 fun updateApiUrls(): List<String> = listOf(UPDATE_API_URL) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_API_URL }
+
+fun updateReleaseListUrls(): List<String> =
+    listOf(UPDATE_RELEASES_LIST_URL) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_RELEASES_LIST_URL }
+
+fun updateChangelogUrls(nonce: Long): List<String> {
+    val cacheBusted = "$UPDATE_CHANGELOG_URL?t=$nonce"
+    return listOf(cacheBusted) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_CHANGELOG_URL + "?t=$nonce" }
+}
+
+fun updateTagUrls(version: String): List<String> {
+    val url = "https://api.github.com/repos/wang-stares/starveil-android/releases/tags/v$version"
+    return listOf(url) + UPDATE_API_FALLBACK_PREFIXES.map { it + url }
+}
+
+fun updateAtomUrls(nonce: Long): List<String> {
+    val cacheBusted = "$UPDATE_ATOM_URL?t=$nonce"
+    return listOf(cacheBusted) + UPDATE_API_FALLBACK_PREFIXES.map { it + UPDATE_ATOM_URL + "?t=$nonce" }
+}
 
 /** 内置下载源：GitHub 官方直连 + 经过校验的公开加速线路，按顺序自动尝试并支持断点续传。 */
 data class MirrorSpec(val id: String, val label: String, val prefix: String)
@@ -49,6 +71,8 @@ data class GhRelease(
     @SerialName("published_at") val publishedAt: String = "",
     @SerialName("html_url") val htmlUrl: String = "",
     val assets: List<GhAsset> = emptyList(),
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
 )
 
 data class UpdateSource(val id: String, val label: String, val url: String)
@@ -178,6 +202,11 @@ fun parseReleaseJson(body: String, currentVersion: String, json: Json = UpdateJs
     val release = runCatching { json.decodeFromString(GhRelease.serializer(), body) }.getOrElse {
         throw IllegalStateException("解析更新信息失败")
     }
+    return releaseToInfo(release, currentVersion)
+}
+
+/** 把一条 GitHub Release 转成应用内更新信息；版本号无法解析或缺少 APK 时抛出中文错误。 */
+fun releaseToInfo(release: GhRelease, currentVersion: String): ReleaseInfo {
     val latestCore = normalizeVersion(release.tagName)
         ?: throw IllegalStateException("无法解析最新版本号")
     val available = isNewerVersion(release.tagName, currentVersion)
@@ -200,6 +229,79 @@ fun parseReleaseJson(body: String, currentVersion: String, json: Json = UpdateJs
         releaseUrl = releaseUrl,
         asset = asset,
         sources = sources,
+    )
+}
+
+/** 只采纳 0.x 正式版（忽略 draft / prerelease / 1.x），在 Release 列表中取版本号最高的一条。 */
+fun parseReleasesListJson(body: String, currentVersion: String, json: Json = UpdateJson): ReleaseInfo? {
+    val list = runCatching { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(GhRelease.serializer()), body) }
+        .getOrElse { throw IllegalStateException("解析版本列表失败") }
+    val best = list
+        .filter { !it.draft && !it.prerelease }
+        .filter { r -> parseSemVer(r.tagName)?.let { it.major == 0 && it.pre == null } == true }
+        .maxWithOrNull { a, b -> compareVersions(a.tagName, b.tagName) }
+        ?: return null
+    return releaseToInfo(best, currentVersion)
+}
+
+/** 在多个线路的候选结果中取最高的 0.x 正式版；同版本优先带安装包与更新说明的条目。 */
+fun mergeReleaseCandidates(candidates: List<ReleaseInfo?>): ReleaseInfo? {
+    return candidates.filterNotNull()
+        .filter { info ->
+            val v = parseSemVer(info.latestVersion)
+            v != null && v.major == 0 && v.pre == null
+        }
+        .sortedWith { a, b ->
+            val byVersion = compareVersions(b.latestVersion, a.latestVersion)
+            if (byVersion != 0) byVersion
+            else {
+                val aRank = (if (a.asset != null) 2 else 0) + (if (a.notes.isNotBlank()) 1 else 0)
+                val bRank = (if (b.asset != null) 2 else 0) + (if (b.notes.isNotBlank()) 1 else 0)
+                bRank.compareTo(aRank)
+            }
+        }
+        .firstOrNull()
+}
+
+/** 从仓库 CHANGELOG.md 的 `## vX.Y.Z · ...` 标题中取最高 0.x 正式版，作为接口未更新时的补查信号。 */
+fun highestChangelogVersion(body: String): String? {
+    val re = Regex("^##\\s+v?(\\d+\\.\\d+\\.\\d+)(?:\\s|$)", RegexOption.MULTILINE)
+    return re.findAll(body).mapNotNull { m ->
+        val v = m.groupValues[1]
+        normalizeVersion(v)?.takeIf { parseSemVer(v)?.let { s -> s.major == 0 && s.pre == null } == true }
+    }.maxWithOrNull { a, b -> compareVersions(a, b) }
+}
+
+/** 从 releases.atom 的 `/releases/tag/vX.Y.Z` 链接中取最高 0.x 正式版。 */
+fun highestAtomVersion(body: String): String? {
+    val re = Regex("/releases/tag/v?(\\d+\\.\\d+\\.\\d+)(?=[\"/?#\\s<]|$)")
+    return re.findAll(body).mapNotNull { m ->
+        val v = m.groupValues[1]
+        normalizeVersion(v)?.takeIf { parseSemVer(v)?.let { s -> s.major == 0 && s.pre == null } == true }
+    }.maxWithOrNull { a, b -> compareVersions(a, b) }
+}
+
+fun signalVersion(changelog: String?, atom: String?): String? {
+    val a = changelog?.let { highestChangelogVersion(it) }
+    val b = atom?.let { highestAtomVersion(it) }
+    return listOfNotNull(a, b).maxWithOrNull { x, y -> compareVersions(x, y) }
+}
+
+/** 当接口尚未出现新版本时，按仓库命名规则合成 ReleaseInfo，下载地址仍限定在官方 tag 下载前缀下。 */
+fun synthesizeReleaseInfo(version: String, currentVersion: String, notes: String = ""): ReleaseInfo {
+    val v = normalizeVersion(version) ?: throw IllegalStateException("无法解析最新版本号")
+    val assetUrl = "$UPDATE_RELEASE_DOWNLOAD_PREFIX" + "v$v/" + ANDROID_APK_ASSET_NAME
+    val asset = UpdateAsset(ANDROID_APK_ASSET_NAME, 0L, null, assetUrl)
+    return ReleaseInfo(
+        currentVersion = normalizeVersion(currentVersion) ?: currentVersion,
+        latestVersion = v,
+        available = isNewerVersion(v, currentVersion),
+        releaseName = "v$v",
+        notes = notes,
+        publishedAt = "",
+        releaseUrl = "$UPDATE_REPO_URL/releases/tag/v$v",
+        asset = asset,
+        sources = buildSources(assetUrl),
     )
 }
 

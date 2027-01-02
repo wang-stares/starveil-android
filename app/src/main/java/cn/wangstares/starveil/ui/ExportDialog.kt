@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import cn.wangstares.starveil.core.assetHasAudio
 import cn.wangstares.starveil.StarVeilApplication
 import cn.wangstares.starveil.core.canvasSize
 import cn.wangstares.starveil.core.fpsFromAsset
@@ -68,7 +69,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val handler = remember { Handler(Looper.getMainLooper()) }
 
-    val audioReady = (project.asset.hasAudio && !project.audioMute) || project.music != null
+    val audioReady = (assetHasAudio(project) && !project.audioMute) || project.music != null
     var format by remember { mutableStateOf("mp4") }
     var codec by remember { mutableStateOf("h264") }
     var height by remember { mutableStateOf(1080) }
@@ -283,10 +284,10 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                             if (format == "mp4") {
                                 val (cw, ch) = canvasSize(project.scene.ratio, height)
                                 val audio = when {
-                                    project.music != null && (project.audioMute || !project.asset.hasAudio) -> " · AAC 配乐"
+                                    project.music != null && (project.audioMute || !assetHasAudio(project)) -> " · AAC 配乐"
                                     project.music != null -> " · AAC 原声 + 配乐"
-                                    project.audioMute && project.asset.hasAudio -> " · 原声已静音"
-                                    project.asset.hasAudio -> " · AAC 原声"
+                                    project.audioMute && assetHasAudio(project) -> " · 原声已静音"
+                                    assetHasAudio(project) -> " · AAC 原声"
                                     else -> " · 无音轨"
                                 }
                                 val codecName = if (codec == "hevc") " · HEVC" else " · H.264"
@@ -303,7 +304,7 @@ fun ExportDialog(project: Project, onDismiss: () -> Unit) {
                                     when {
                                         !audioReady -> "当前工程没有可用音轨：原声已静音或素材本身无声，也没有配乐。请先关闭静音原声或添加音乐再试。"
                                         project.music != null -> "把原声（静音时不包含）与配乐自动循环、裁到成片时长后混合，导出 AAC 192 kbps 的 M4A 文件。"
-                                        project.asset.hasAudio -> "保留原声与讲解，按剪辑片段裁切，可直接作为播客或配乐素材。"
+                                        assetHasAudio(project) -> "保留原声与讲解，按剪辑片段裁切，可直接作为播客或配乐素材。"
                                         else -> "这个工程录制时没有开启麦克风，原视频也没有音轨，无法导出 M4A。"
                                     },
                                     color = if (audioReady) StarColors.TextMuted else StarColors.Amber,
